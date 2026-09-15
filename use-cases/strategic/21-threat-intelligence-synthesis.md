@@ -69,13 +69,13 @@ The AI contribution spans the full pipeline from report intake to actionable out
 **Primary output: Actionable threat intelligence brief**
 
 ```
-## Threat Intelligence Assessment: UNC4736 Campaign Targeting Canadian Financial Sector
+## Threat Intelligence Assessment: UNC4736 Campaign Targeting [Sector] Organizations in [Region]
 ### Source: Mandiant Report M-TR-2025-1142 (Published 2025-11-18)
 
 ### Executive Summary
 
 This report describes a multi-stage intrusion campaign by UNC4736 targeting
-Canadian financial services organizations. The campaign uses spearphishing
+organizations in [sector] across [region]. The campaign uses spearphishing
 with ISO file attachments for initial access, progresses through scheduled
 task persistence, credential harvesting via LSASS dump, lateral movement
 using WMI and RDP, and culminates in data staging and exfiltration over

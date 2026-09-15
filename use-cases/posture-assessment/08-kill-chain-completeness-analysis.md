@@ -127,7 +127,7 @@ Per adversary profile:
 ```
 Kill Chain Analysis: APT-X (Operation Northern Reach)
 Analysis Date: 2026-02-14
-Environment: Canadian Telecom, 15,000 endpoints
+Environment: [sector] / [region], 15,000 endpoints
 
 Tactic Sequence Coverage:
   Tactic                  | Confidence | Tier       | Rules | Breakpoint?

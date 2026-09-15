@@ -32,7 +32,7 @@ Threat intelligence reports are written in natural language. They describe adver
 
 Deterministic keyword matching catches obvious mentions ("uses Mimikatz" maps to T1003.001) but misses behavioral descriptions that don't name specific tools. An LLM reads the full report, understands the described behavior, and produces a structured technique list with confidence levels:
 
-> **CTI Report: "Operation Northern Reach — APT-X Campaign Targeting Canadian Telecom"**
+> **CTI Report: "Operation Northern Reach -- APT-X Campaign Targeting [Sector] Organizations in [Region]"**
 >
 > Extracted Techniques:
 > | Technique | Confidence | Evidence from Report |
@@ -53,7 +53,7 @@ After the deterministic join identifies which extracted techniques lack detectio
 > **Gap Prioritization for Operation Northern Reach:**
 >
 > **Critical Gap: T1021.002 — SMB/Windows Admin Shares (Confidence: Blind — 8)**
-> This is the highest-priority gap. The report describes lateral movement as a primary operational phase, and your lateral movement detection is your weakest tactic area (31% Functional per UC-06 scoring). APT-X targeting Canadian telecom specifically elevates this risk — your environment matches the victim profile exactly. Your current SMB detection rules exist but score Blind due to overwhelming noise from legitimate file share access by IT operations. Tuning these rules to exclude known IT automation accounts would be the highest-ROI remediation action.
+> This is the highest-priority gap. The report describes lateral movement as a primary operational phase, and your lateral movement detection is your weakest tactic area (31% Functional per UC-06 scoring). APT-X targeting your sector and region specifically elevates this risk -- your environment matches the victim profile exactly. Your current SMB detection rules exist but score Blind due to overwhelming noise from legitimate file share access by IT operations. Tuning these rules to exclude known IT automation accounts would be the highest-ROI remediation action.
 >
 > **High Gap: T1003.001 — LSASS Memory (Confidence: Degraded — 44)**
 > You have coverage but it is degraded. Four rules cover this technique; two are healthy but detect only Mimikatz-specific artifacts. The report suggests APT-X may use custom tooling for credential harvesting. Your detection would catch Mimikatz but miss custom LSASS access tools. Recommend adding a rule based on LSASS access patterns (process handle requests to lsass.exe) rather than tool-specific signatures.
@@ -119,7 +119,7 @@ Example output snippet:
 ```
 Threat Actor: APT-X (Operation Northern Reach)
 Report Date: 2026-01-15
-Sector Relevance: Canadian Telecom (exact match)
+Sector Relevance: [sector] / [region] (exact match to the environmental profile)
 
 Techniques Extracted: 8
   Coverage Breakdown:
@@ -143,7 +143,7 @@ Projected Post-Remediation Coverage: 62.5% at Functional or above
 
 **Confidence calibration for technique extraction.** The LLM will sometimes hallucinate technique mappings that are not supported by the report text. Require the LLM to cite specific passages for each extraction and implement a validation step that checks citations against the source. Techniques extracted with Low confidence should be flagged for human review rather than automatically included in the gap analysis.
 
-**Environmental context is the differentiator.** The same gap list prioritized for a Canadian telecom looks very different from one prioritized for a US healthcare provider. The environmental context profile should be maintained as a living document and updated quarterly. Include: industry vertical, geographic presence, technology stack (which OS, cloud providers, identity providers), known high-value assets, regulatory requirements (PCI, HIPAA, SOX), and historical incident patterns.
+**Environmental context is the differentiator.** The same gap list prioritized for one sector and region looks very different from one prioritized for another. The environmental context profile should be maintained as a living document and updated quarterly. Include: industry vertical, geographic presence, technology stack (which OS, cloud providers, identity providers), known high-value assets, regulatory requirements (PCI, HIPAA, SOX), and historical incident patterns.
 
 **Batch vs. on-demand processing.** Two operational modes: (1) Scheduled batch — run monthly against your top 5 tracked threat actor profiles to generate a standing prioritized gap list. (2) On-demand — when a new CTI report drops about a relevant adversary, run the pipeline immediately to assess exposure and generate urgent remediation recommendations. Both modes use the same pipeline; the trigger differs.
 
@@ -169,7 +169,7 @@ Projected Post-Remediation Coverage: 62.5% at Functional or above
 
 **CTI report quality varies wildly.** A Mandiant APT report with detailed TTP descriptions produces excellent technique extractions. A one-paragraph threat advisory produces vague, low-confidence extractions. Build your pipeline to handle the quality spectrum gracefully — output confidence ratings that reflect input quality, and flag low-quality inputs for human review rather than generating false precision.
 
-**The "everything is critical" trap.** If your environmental context is too broad ("we use Windows and cloud and have users"), every gap will be prioritized as critical because every technique is potentially relevant. Specificity in the environmental profile directly determines the usefulness of prioritization. "We are a Canadian telecom with 15,000 endpoints running Windows 10/11, AWS for cloud workloads, Okta for identity, and PCI compliance requirements" produces meaningful prioritization. "We are a company" does not.
+**The "everything is critical" trap.** If your environmental context is too broad ("we use Windows and cloud and have users"), every gap will be prioritized as critical because every technique is potentially relevant. Specificity in the environmental profile directly determines the usefulness of prioritization. "We are a [sector] organization in [region] with 15,000 endpoints running Windows 10/11, AWS for cloud workloads, Okta for identity, and PCI compliance requirements" produces meaningful prioritization. "We are a company" does not.
 
 **Adversary technique overlap means diminishing returns.** After analyzing 5-10 relevant threat actor profiles, the extracted technique lists start converging heavily. The first analysis is revelatory; the tenth adds marginal new gaps. Track cumulative technique coverage across analyzed adversaries and focus new analyses on adversaries with novel TTPs.
 

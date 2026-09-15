@@ -12,7 +12,7 @@ Transforms scored detection posture data into leadership-consumable narratives �
 
 Detection engineering teams produce excellent technical data — posture scores, coverage percentages, gap analyses, drift reports. Almost none of this data reaches leadership in a form they can act on. The CISO asks "how is our detection posture?" and gets either a green heatmap that obscures real problems or a spreadsheet of technique scores that requires a detection engineering degree to interpret.
 
-The translation gap is not a data problem — the data exists. It is a communication problem. Technical metrics must be reframed in terms leadership understands: business risk, investment ROI, competitive benchmarking, regulatory compliance, and trend direction. A Detection Confidence Score of 31 for Lateral Movement means nothing to a CISO. "An attacker who compromises one of our endpoints can move freely across the network because our lateral movement detection is functionally broken — and this is the primary operational technique used by the adversary group targeting Canadian telecom" is a statement that drives budget decisions.
+The translation gap is not a data problem — the data exists. It is a communication problem. Technical metrics must be reframed in terms leadership understands: business risk, investment ROI, competitive benchmarking, regulatory compliance, and trend direction. A Detection Confidence Score of 31 for Lateral Movement means nothing to a CISO. "An attacker who compromises one of our endpoints can move freely across the network because our lateral movement detection is functionally broken — and this is the primary operational technique used by the adversary group targeting our sector" is a statement that drives budget decisions.
 
 This translation requires synthesizing quantitative metrics with business context, regulatory landscape, threat intelligence, and organizational priorities. It requires generating prose that is accurate, appropriately caveated, and calibrated to the audience's technical depth. This is a natural language generation task that deterministic tooling cannot perform.
 
@@ -72,7 +72,7 @@ This use case is almost entirely an LLM generation task. The AI takes structured
 >
 > *Note: Industry benchmarks are derived from published data (MITRE Engenuity evaluations, vendor reports, and peer community sharing). Exact comparisons are approximate — no two organizations score detection posture the same way. These benchmarks provide directional context, not precise rankings.*
 >
-> | Metric | Our Posture | Industry Median (Telecom) | Top Quartile |
+> | Metric | Our Posture | Industry Median (Peer Sector) | Top Quartile |
 > |---|---|---|---|
 > | Techniques covered | 187 / 201 (93%) | ~160 / 201 (80%) | ~185 / 201 (92%) |
 > | Techniques at Functional+ | 68 (36%) | ~55 (34%) | ~90 (49%) |
@@ -82,7 +82,7 @@ This use case is almost entirely an LLM generation task. The AI takes structured
 >
 > **Interpretation:** Our coverage breadth (93% of techniques) is above median and at the top quartile threshold. However, our coverage depth (36% at Functional or above) is near median and significantly below top quartile. We have broad but shallow detection — many rules exist but too many are degraded by noise or abandoned. The industry top quartile achieves nearly 50% Functional or above, suggesting that organizations investing in rule quality (not just rule quantity) gain significant advantage.
 >
-> **Lateral Movement is below median.** At 31, our lateral movement detection is below the telecom industry median of 40. This is notable because lateral movement is the tactic most strongly correlated with breach severity in the telecom sector. Peer organizations at the top quartile achieve Functional-tier lateral movement detection.
+> **Lateral Movement is below median.** At 31, our lateral movement detection is below the peer-sector median of 40. This is notable because lateral movement is the tactic most strongly correlated with breach severity in our sector. Peer organizations at the top quartile achieve Functional-tier lateral movement detection.
 
 ### 4. Investment Recommendations
 
@@ -117,7 +117,7 @@ This use case is a straightforward — but non-trivial — natural language gene
 **Prompt engineering considerations:**
 
 - **Audience calibration:** The prompt specifies the target audience (CISO, VP Security, Board). CISO reports can reference ATT&CK tactics by name. Board reports should not — translate to business language ("attackers who break in can move freely across our network" rather than "Lateral Movement tactic coverage is Abandoned tier").
-- **Appropriate caveats:** The LLM must include appropriate uncertainty language. "Industry benchmarks are approximate" not "we are ranked #3 in telecom." "Estimated financial exposure based on industry data" not "this will cost $5M."
+- **Appropriate caveats:** The LLM must include appropriate uncertainty language. "Industry benchmarks are approximate" not "we are ranked #3 in our sector." "Estimated financial exposure based on industry data" not "this will cost $5M."
 - **Actionable specificity:** Every finding must include a recommendation. "Lateral Movement is weak" is an observation. "Invest 120 engineering hours in lateral movement tuning and telemetry deployment to elevate from Blind to Degraded" is actionable.
 - **Intellectual honesty:** The LLM must not generate flattering narratives that obscure real problems. If posture is weak, the report says so clearly. Prompt: "Do not soften findings. Leadership needs accurate assessments to make informed investment decisions. A report that hides problems is worse than no report."
 
@@ -240,7 +240,7 @@ Generate all variants from the same data by adjusting the prompt's audience spec
 
 **Avoid the "AI wrote this" credibility trap.** If leadership knows the report is AI-generated and encounters any error, credibility collapses. Two mitigations: (1) Always have a detection engineer review and approve the report before distribution. The engineer is the author; the LLM is the drafting tool. (2) Validate every number. A single wrong statistic in a board report will permanently damage the program's credibility.
 
-**Benchmark data is hard to get and easy to misuse.** Industry benchmarks for detection posture are sparse, inconsistent, and based on different scoring methodologies. MITRE Engenuity evaluations test specific vendors against specific adversary emulations — they are not posture benchmarks. Vendor reports have selection bias. Peer community sharing (ISACs, vendor user groups) is the best source but varies in quality. Always caveat benchmark comparisons heavily. "Directional context" is honest; "we are ranked #3 in telecom" is not.
+**Benchmark data is hard to get and easy to misuse.** Industry benchmarks for detection posture are sparse, inconsistent, and based on different scoring methodologies. MITRE Engenuity evaluations test specific vendors against specific adversary emulations — they are not posture benchmarks. Vendor reports have selection bias. Peer community sharing (ISACs, vendor user groups) is the best source but varies in quality. Always caveat benchmark comparisons heavily. "Directional context" is honest; "we are ranked #3 in our sector" is not.
 
 **Positive trends matter more than absolute scores.** A posture score of 54 means little in isolation — is that good? Bad? Depends on the starting point, the industry, the threat landscape. A posture score that went from 47 to 54 in one quarter tells a clear story: the detection program is improving at a measurable rate, and at this trajectory, the Q4 target of 65 is achievable. Frame reports around trends and progress, not absolute values.
 
