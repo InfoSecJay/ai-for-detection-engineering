@@ -1,0 +1,61 @@
+# ai-for-detection-engineering -- project directives
+
+Knowledge repo (Markdown only, no code). Public on GitHub. The global
+~/.claude/CLAUDE.md still applies; this file adds repo-specific rules and
+wins on anything repo-specific.
+
+## Content rules (non-negotiable)
+
+- INDUSTRY GENERIC. No real industry vertical, country, region, company, or
+  customer may appear as the environment being described in any example,
+  narrative, benchmark table, CTI sample, or executive report. Use bracket
+  placeholders (`[sector]`, `[region]`, `[org]`) or neutral phrasing ("a
+  large enterprise", "the environment", "peer organizations"). Angle-bracket
+  placeholders are fine inside code blocks only; GitHub strips unknown tags
+  from prose. Fictional
+  entities only: `CORP\jsmith`, `jsmith@corp.example`, `WS-FINANCE-04`.
+  Vendor product names are fine when illustrating a platform feature.
+  Threat-report citations may name the sectors the source names; the
+  environment in our examples never has one.
+- ASCII only in new and edited text. No em dashes, smart quotes, ellipses,
+  arrows, or emoji. Use `--` for a dash. Older files predate this rule; do
+  not churn them for punctuation alone.
+- Vendor-agnostic framing. Elastic, Splunk, and Sentinel are illustrations,
+  never requirements. Write "for example, in Elastic ...".
+- Honest boundary. Every use case carries "Prerequisites (What Your
+  SIEM/SOAR Should Already Handle)" and "Where AI Adds Value". If the AI
+  contribution cannot be separated from the deterministic foundation, it is
+  not a use case for this repo.
+- Evidence. Every external claim carries a source link and a date. Vendor
+  numbers are labelled as claims. Threat facts are marked observed (incident
+  cited) or predicted (forecast).
+- Use case docs follow `use-cases/TEMPLATE.md`. Numbering is global and
+  never reused. Categories: alert-analysis, posture-assessment,
+  ai-assisted-triage, rule-content-engineering, strategic.
+
+## Layout
+
+- `use-cases/<category>/NN-slug.md` -- authored use cases. The index lives
+  in both `README.md` and `use-cases/README.md`; keep them in sync.
+- `concepts/` -- shared frameworks referenced by several use cases.
+- `correlation-rules/` -- 55-rule ES|QL catalog (Tier 1-6) plus patterns.
+- `prerequisites/` -- five pillars of an AI-ready SOC.
+- `docs/` -- operations docs, research reviews, threat priorities.
+- `references/` -- reading list, vendor landscape, tools and projects.
+- `examples/` -- prompts, golden sets, eval scaffolding per use case.
+- Internal, gitignored: `docs/project-prompt.md`, `correlation-rules/TODO.md`,
+  `docs/2026-q1q2-research-review.md`.
+
+## Verification before every commit
+
+- Relative links resolve (see CONTRIBUTING.md link check).
+- New or edited files are ASCII: `grep -nP "[^\x00-\x7F]" <file>` is empty.
+- Confidentiality grep is empty: search `use-cases concepts docs README.md`
+  for industry-vertical and country adjectives in example text.
+- README use-case count matches the number of `use-cases/*/[0-9]*.md` files.
+
+## Git
+
+- Branch per change set; never commit to main. Conventional Commits, one
+  intent per commit. Add files by name. Pushing a branch is routine; opening
+  a PR is not.
