@@ -1,6 +1,6 @@
 # Deployment Roadmap
 
-A phased adoption plan for the 36 use cases in this repository, organized by SOC size archetype, dependency order, and expected time-to-value. Read this **after** the [Prerequisites](../prerequisites/) section. If you do not pass the [readiness checklist](../prerequisites/readiness-checklist.md) at ≥60% per pillar, fix the foundations first — every roadmap below assumes the pillars are in place.
+A phased adoption plan for the 36 use cases in this repository, organized by SOC size archetype, dependency order, and expected time-to-value. Read this **after** the [Prerequisites](../prerequisites/) section. If you do not pass the [readiness checklist](../prerequisites/readiness-checklist.md) at 60% or higher per pillar, fix the foundations first -- every roadmap below assumes the pillars are in place.
 
 ---
 
@@ -300,7 +300,7 @@ The 2026 vendor landscape ([vendor-landscape.md](../references/vendor-landscape.
 | UC-16 Observable Extraction | n/a | Cross-format parsing | Build — uncommon coverage |
 | UC-17 Rule Comparison | n/a | Foundation for UC-24 | Build — uncommon coverage |
 | UC-18 Rule Quality | n/a | Semantic quality vs. syntactic | Build — vendor versions are syntactic only |
-| UC-19 Rule Generation | Single platform | Multi-platform output, rigorous validation harness, corpus-grounded search-before-create (UC-34) | Elastic AI rule creation with live preview (9.4, ES\|QL only), Splunk Detection Builder (alpha), Panther AI Detection Builder (PRs with tests), Sublime ADÉ, Uncoder AI |
+| UC-19 Rule Generation | Single platform | Multi-platform output, rigorous validation harness, corpus-grounded search-before-create (UC-34) | Elastic AI rule creation with live preview (9.4, ES\|QL only), Splunk Detection Builder (alpha), Panther AI Detection Builder (PRs with tests), Sublime ADE, Uncoder AI |
 | UC-20 Workflow Optimization | n/a | Have the workflow telemetry | Build — uncommon coverage |
 | UC-21 CTI Synthesis | CardinalOps TI-Ops if in stack | Custom posture integration | CardinalOps, SOC Prime |
 | UC-22 Program Health Reporting | n/a | Narrative reports beyond dashboards | Build — uncommon coverage |

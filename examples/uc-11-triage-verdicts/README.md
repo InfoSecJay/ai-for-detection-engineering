@@ -29,7 +29,7 @@ A working example of producing structured triage verdicts on enriched alerts. Th
 
 **Two-tier**:
 - **Pass 1 (routing)**: Claude Haiku 4.5 — fast, cheap classification with confidence band
-- **Pass 2 (escalation)**: Claude Sonnet 5 — invoked only when Pass 1 returns confidence band of `medium` or below
+- **Pass 2 (escalation)**: Claude Sonnet 5 -- invoked only when Pass 1 returns confidence band of `medium` or below
 
 This pattern saves ~3× cost vs. all-Sonnet without sacrificing quality on the cases that matter (high-confidence verdicts route directly without escalation; ambiguous cases get the better model).
 

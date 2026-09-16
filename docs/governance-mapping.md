@@ -247,7 +247,7 @@ This is real work but it is bounded. A team running 8 use cases in production ca
 
 - **Model card and system card publication** — relevant if you build foundation models; not for SOC use cases consuming them
 - **Algorithmic impact assessment** — relevant in some public-sector regimes (e.g., Canada's Directive on Automated Decision-Making for federal departments); covered by the Use Case Charter pattern with minor extensions
-- **AI Bill of Materials (AIBOM)** — emerging concept; OWASP's Agent Control Standard preview (Sep 2026) defines an Agent Bill of Materials, and NSA's March 2026 supply-chain guidance calls for an AI SBOM; track, and reuse UC-31's provenance record as the SOC-side equivalent, but no separate artifact is recommended yet
+- **AI Bill of Materials (AIBOM)** -- emerging concept; OWASP's Agent Control Standard preview (Sep 2026) defines an Agent Bill of Materials, and NSA's March 2026 supply-chain guidance calls for an AI SBOM; track, and reuse UC-31's provenance record as the SOC-side equivalent, but no separate artifact is recommended yet
 - **Watermarking/provenance** — relevant for content-generation use cases; not for triage/posture/correlation
 
 If your governance team asks for one of these by name, route to the broader enterprise AI governance program rather than building it inside DE.

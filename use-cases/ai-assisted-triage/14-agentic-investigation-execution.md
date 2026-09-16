@@ -347,7 +347,7 @@ Set a minimum accuracy threshold (e.g., 85% correct conclusions, 95% required ch
 
 **Vendor landscape (2026).** Agentic investigation is the highest-volume vendor product area in AI-for-SOC and the area with the largest 2026 funding flows. Notable vendors and their 2026 differentiators:
   - **Microsoft Defender XDR Security Analyst Agent** — multi-step investigations across Defender + Sentinel telemetry, with embedded Security Copilot Chat (April 2026). Free in E5 starting April 20, 2026.
-  - **Google SecOps Triage and Investigation Agent (TIN)** — public preview; free trial extended through Aug 30, 2026; not GA as of September 2026.
+  - **Google SecOps Triage and Investigation Agent (TIN)** -- public preview; free trial extended through Aug 30, 2026; not GA as of September 2026.
   - **Palo Alto Cortex AgentiX Case Investigation Agent** — native MCP support, 1,000+ prebuilt integrations.
   - **Splunk Triage / Guided Response / SOP Agents** — fleet of agents covering hypothesis-to-rule, runbook ingestion, and guided response (Alpha Mar 2026).
   - **CrowdStrike Charlotte AI AgentWorks** — no-code agent builder ecosystem (RSAC 2026).

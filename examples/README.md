@@ -10,16 +10,16 @@ This directory exists to fix the most common gap in AI-for-DE knowledge bases �
 
 ```
 examples/
-├── README.md                    ← this file
-├── TEMPLATE/                    ← starting template for new use case examples
-│   ├── prompt.md
-│   ├── golden-set.yaml
-│   ├── eval-runner.md
-│   └── README.md
-├── uc-01-detection-performance/ ← portfolio narrative generation
-├── uc-11-triage-verdicts/       ← LLM triage verdict (highest-stakes)
-├── uc-15-investigation-guides/  ← investigation guide generation
-└── uc-32-entity-context/        <- entity behavior profile: tool contract, ES|QL queries, prompt addendum, flag-honoring golden set
+|-- README.md                    <- this file
+|-- TEMPLATE/                    <- starting template for new use case examples
+|   |-- prompt.md
+|   |-- golden-set.yaml
+|   |-- eval-runner.md
+|   `-- README.md
+|-- uc-01-detection-performance/ <- portfolio narrative generation
+|-- uc-11-triage-verdicts/       <- LLM triage verdict (highest-stakes)
+|-- uc-15-investigation-guides/  <- investigation guide generation
+`-- uc-32-entity-context/        <- entity behavior profile: tool contract, ES|QL queries, prompt addendum, flag-honoring golden set
 ```
 
 Four use cases are exemplified now. They were chosen deliberately:
@@ -29,7 +29,7 @@ Four use cases are exemplified now. They were chosen deliberately:
 - **UC-11** is the highest-stakes — calibration matters, hallucination matters, adversarial input matters. Demonstrates schema-constrained outputs and the cite-and-verify pattern.
 - **UC-32** is the deterministic-first example -- the AI part is a prompt addendum; the work is the tool contract and the three queries behind it. Demonstrates that a profile must carry its own reliability flags and that the eval must gate on the model honoring them.
 
-The remaining use cases follow the same pattern. Add them as you build them — the [TEMPLATE/](TEMPLATE/) directory is the starting point.
+The remaining use cases follow the same pattern. Add them as you build them -- the [TEMPLATE/](TEMPLATE/) directory is the starting point.
 
 ---
 
@@ -44,7 +44,7 @@ For each example use case directory, you'll find:
 | `golden-set.yaml` | Hand-curated input/expected-output pairs |
 | `eval-runner.md` | Pseudocode + scoring logic for the eval harness |
 
-The prompts are written for Anthropic's Claude API (Sonnet 5 default; UC-19-style use cases should use Opus 5; the UC-32 example keeps Haiku 4.5 for routing). Translation to OpenAI / open-weight model APIs is mechanical — message structure differs, the prompt content does not.
+The prompts are written for Anthropic's Claude API (Sonnet 5 default; UC-19-style use cases should use Opus 5; the UC-32 example keeps Haiku 4.5 for routing). Translation to OpenAI / open-weight model APIs is mechanical -- message structure differs, the prompt content does not.
 
 Eval runners are **pseudocode**, not runnable code, by design. Production-quality eval frameworks (`promptfoo`, `LangSmith`, `Braintrust`, `Inspect AI`) handle the mechanics; the value of these examples is the *scoring logic*, which is use-case-specific. See [validation-harness.md](../concepts/validation-harness.md) for the spec these examples implement.
 

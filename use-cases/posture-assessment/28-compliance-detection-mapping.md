@@ -16,7 +16,7 @@ The 2026 regulatory environment makes this gap actionable in three ways:
 
 1. **NIST IR 8596 Cyber AI Profile** (preliminary draft Dec 2025 / Jan 2026) — explicit "Defend" focus area calling out AI-enabled detection engineering as a controllable domain
 2. **NIST 800-53 COSAiS overlays** (annotated outline Jan 8, 2026; first overlay drafts due Q3 2026) — explicit AI-system control overlays mapped to existing 800-53 controls
-3. **EU AI Act high-risk obligations, now due Dec 2, 2027** -- the June 2026 Digital Omnibus agreement delayed Annex III obligations (Article 15 cybersecurity controls, Article 12 logging) from Aug 2, 2026; penalties up to €15M or 3% of global turnover are unchanged; Article 50 transparency duties were not delayed
+3. **EU AI Act high-risk obligations, now due Dec 2, 2027** -- the June 2026 Digital Omnibus agreement delayed Annex III obligations (Article 15 cybersecurity controls, Article 12 logging) from Aug 2, 2026; penalties up to EUR 15M or 3% of global turnover are unchanged; Article 50 transparency duties were not delayed
 
 Plus longstanding regimes that increasingly require evidence not just of policy but of *operational detection*:
 

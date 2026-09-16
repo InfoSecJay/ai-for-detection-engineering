@@ -76,7 +76,7 @@ DO NOT:
 
 ---
 
-## Pass 2 — Borderline Case Reasoning (Sonnet 5)
+## Pass 2 -- Borderline Case Reasoning (Sonnet 5)
 
 ### System Prompt (cacheable)
 
