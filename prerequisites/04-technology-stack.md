@@ -120,6 +120,8 @@ Each tool integration should define:
 - **Error handling** (what does the agent do when the tool returns an error?)
 - **Authorization scope** (least privilege — the agent should only access what it needs)
 
+**MCP governance (added September 2026).** Every major platform now ships an MCP server, and two community services put the public rule corpus behind MCP and REST tools; the tool layer for detection engineering is described in [UC-34](../use-cases/rule-content-engineering/34-corpus-grounded-detection-engineering.md). Treat it like any other dependency: allow-list servers, review MCP configuration and skill installs as code, scope tokens read-only by default, keep write tools out of CI agents, and log every tool call with the identity that made it. Two facts to plan around: the MCP specification revision of 2026-07-28 removed sessions and the handshake and deprecated sampling, elicitation, and the SSE transport with a twelve-month window, so servers and clients will churn through 2027; and tool poisoning has a measured success rate (36.5% average across twenty models in the benchmark the CSA cites, July 2026).
+
 ---
 
 ## 4.3 Alert Correlation via SIEM Rules

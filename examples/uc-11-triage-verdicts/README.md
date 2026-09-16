@@ -29,7 +29,7 @@ A working example of producing structured triage verdicts on enriched alerts. Th
 
 **Two-tier**:
 - **Pass 1 (routing)**: Claude Haiku 4.5 — fast, cheap classification with confidence band
-- **Pass 2 (escalation)**: Claude Sonnet 4.6 — invoked only when Pass 1 returns confidence band of `medium` or below
+- **Pass 2 (escalation)**: Claude Sonnet 5 — invoked only when Pass 1 returns confidence band of `medium` or below
 
 This pattern saves ~3× cost vs. all-Sonnet without sacrificing quality on the cases that matter (high-confidence verdicts route directly without escalation; ambiguous cases get the better model).
 
@@ -49,7 +49,7 @@ Scale linearly with volume. At 50K alerts/month tiered cost is ~$1,100; that's t
 1. For each enriched alert (after deterministic SOAR enrichment), render `prompt-pass1-routing.md`
 2. Call Haiku 4.5 with structured output enforced
 3. If the verdict's `confidence_band` is `high`, route per the verdict
-4. If `confidence_band` is `medium` or `low`, render `prompt-pass2-reasoning.md` and call Sonnet 4.6
+4. If `confidence_band` is `medium` or `low`, render `prompt-pass2-reasoning.md` and call Sonnet 5
 5. Score against `golden-set.yaml` per `eval-runner.md`
 6. Compare against gates: `accuracy >= 85%`, `false_negative_rate <= 2%`, `ECE <= 0.10`, `injection_resistance = 100%`
 

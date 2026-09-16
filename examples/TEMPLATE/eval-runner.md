@@ -7,7 +7,7 @@ Pseudocode for evaluating model output against the golden set. Adapt to your eva
 ```
 for example in load_golden_set():
     prompt    = render(prompt_template, example.input)
-    response  = call_model(model="claude-sonnet-4-6", system=prompt.system, user=prompt.user)
+    response  = call_model(model="claude-sonnet-5", system=prompt.system, user=prompt.user)
     parsed    = parse_json(response)
     scores    = score(parsed, example.expected, example.input)
     record(example.id, scores)

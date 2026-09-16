@@ -269,6 +269,15 @@ Currently: If tuning means "add this host to the exclusion list because it gener
 
 ---
 
+### Identity Resolution (added September 2026)
+Currently: exact joins on immutable identifiers and probabilistic record linkage (Fellegi-Sunter, Splink) resolve the overwhelming majority of records deterministically. AI belongs in the ambiguous middle band only, adjudicating candidate pairs with cited evidence and never auto-linking privileged accounts; the public benchmark (OpenSanctions Pairs, 2026) shows rules over-match and models struggle with transliteration, so hybrid wins. See [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md).
+
+### Corpus-Grounded Rule Drafting (added September 2026)
+Currently: searching a rule corpus for candidates is a query; deciding whether a candidate covers the same behavior through the same telemetry is semantic comparison (AI); validating the draft against the schema is a query; interpreting an empty result is judgment (AI); merging is a human decision. The loop is deterministic at every step where it can be and AI only at the two that need reading. See [UC-34](../use-cases/rule-content-engineering/34-corpus-grounded-detection-engineering.md).
+
+### Precomputed Context for Triage (added September 2026)
+Currently: "what is normal for this user" is a transform, not a prompt. The AI reads the precomputed profile and reasons about deviation in the context of the rule; it does not aggregate. The measured production results of 2026 all follow this split. See [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md).
+
 ## Decision Framework
 
 When deciding whether to use AI for a specific task, ask:

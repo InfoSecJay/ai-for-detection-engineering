@@ -33,7 +33,7 @@ List which of the patterns from [where-ai-fails.md](../../concepts/where-ai-fail
 
 ## Model Choice
 
-Default: Claude Sonnet 4.6.
+Default: Claude Sonnet 5.
 Why: [justify the model tier. Cheaper for extraction tasks (Haiku); frontier for hard reasoning (Opus); workhorse for narrative (Sonnet).]
 
 ## Cost Estimate

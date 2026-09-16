@@ -172,7 +172,7 @@ Document your local answers in your operations runbook, not here.
 Cross-rule deduplication is increasingly a built-in capability rather than an exercise the SOC team writes from scratch. Reference implementations:
 
 - **Microsoft Sentinel graph (preview, 2026)** — graph-based entity correlation across alerts, with shared-entity grouping built in. Pairs with Sentinel MCP for agentic consumption.
-- **Microsoft Defender XDR Incident clustering** — automatic correlation of related alerts into incidents, with the Sentinel-into-Defender consolidation (deadline July 1, 2026) making this the default for unified deployments.
+- **Microsoft Defender XDR Incident clustering** — automatic correlation of related alerts into incidents, with the Sentinel-into-Defender consolidation (cutover moved from July 1, 2026 to March 31, 2027) making this the default for unified deployments.
 - **Splunk Risk-Based Alerting (RBA)** — the original two-layer pattern (risk index + Risk Notable) effectively performs cross-rule consolidation by entity risk score.
 - **Elastic Attack Discovery** — produces named "threat scenarios" that bundle multiple alerts into a single narrative, conceptually similar to the cluster output here.
 - **Anvilogic Threat Scenarios** — visual cross-SIEM correlation with cluster-level outputs.

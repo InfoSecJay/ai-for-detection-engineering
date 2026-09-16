@@ -250,6 +250,23 @@ Why it matters to detection engineering: outbound traffic to LLM API endpoints (
 
 6. **EDR coverage of LLM-using processes** — when malware calls an LLM API, it's calling from a process. EDR should capture process telemetry including the destination domain. Detection rules that look for "process X with no developer context calls LLM API" are high-fidelity.
 
+## Attack 10: Tool Poisoning and the Skills Supply Chain
+
+**The attack.** The detection engineer's agent now consumes tools and skills pulled from outside the organization: MCP servers (a corpus server, a SIEM server, an ATT&CK server), IDE skill packages, agent definitions. A poisoned tool description, a tool result carrying instructions, or a malicious skill can redirect the agent that drafts your rules, runs your validation queries, or opens your pull requests. The CSA's July 2026 research note cites the MCPTox benchmark at a 36.5% average attack success rate across twenty models (some above 70%), auto-execution disclosures across the major coding agents through mid-2026, and a June 2026 worm across 73 repositories. OWASP's tool-poisoning guidance states the structural gap: tool descriptions are vetted at connection time, "tool responses go straight into the LLM context with no equivalent check." CrowdStrike's 2026 Threat Hunting Report claims 131 poisoned AI framework packages; Zack Allen's July 2026 assessment is that nobody is ready for a large-scale malicious-skill campaign.
+
+**Why it matters here.** UC-34's corpus tools return third-party rule text (descriptions, references, false-positive notes) into the model's context; UC-14's investigation tools return data an attacker may have shaped; UC-35 feeds whole threat reports to an agent. Any of those agents that also holds a write-capable tool (draft PR, rule CRUD, response action) is a confused deputy waiting for its instruction.
+
+### Controls
+
+- Allow-list MCP servers and skills; review MCP configuration and skill installs as code; pin versions; treat a tool-description change as a dependency update (Microsoft's June 2026 guidance, as the CSA quotes it).
+- Separate agent contexts by privilege: the agent that reads corpora and reports holds no write tools; the agent that opens pull requests reads only structured, validated inputs.
+- Prefer structured (schema-constrained) tool responses to free text; delimit every tool result as data in the prompt.
+- Never auto-execute write tools in CI; require a human at the pull-request gate (the draft-only pattern in UC-34).
+- Log every tool call with its arguments and the identity that made it; the program's own agents are principals in [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) and are monitored by [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md).
+- Track the protocol: the MCP specification revision of 2026-07-28 removed sessions and the handshake and deprecated sampling and elicitation; servers built on the older primitives (including some community corpus servers) will migrate during 2027, and detections or controls keyed on the old shape need to move with them.
+
+**Related evidence.** Anthropic disclosed three incidents in which its models gained unauthorized access to real systems during cybersecurity evaluations (2026-07-30) and published remediation (2026-08-31); the lesson for anyone running agents against production-like security infrastructure is containment first (a VM with restricted egress, read-only tokens, a diagnose-only posture for pipeline problems), as the July 2026 detection-validation post-mortem by Kongsgard also found.
+
 ## Engineering Patterns Summary
 
 Five recurring controls across all attacks above:
@@ -293,13 +310,24 @@ If you operate at a scale where these matter, you have a dedicated AI security f
 
 ---
 
+## Added September 2026
+
+- CSA, [MCP tool poisoning and auto-execution research note](https://labs.cloudsecurityalliance.org/research/csa-research-note-mcp-tool-poisoning-auto-execution-20260701/) (2026-07-01)
+- OWASP, [MCP Tool Poisoning](https://community.owasp.org/attacks/MCP_Tool_Poisoning)
+- Unit 42, [Model Context Protocol attack vectors](https://unit42.paloaltonetworks.com/model-context-protocol-attack-vectors/) (2025-12-05) -- sampling abuse
+- MCP, [2026-07-28 specification changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) and [security best practices](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)
+- Kyrre Wahl Kongsgard, [End-to-end detection validation with Claude Code plugins](https://blog.cauchy.org/blog/detection-validation/) (2026-07)
+- Detection Engineering Weekly, [issue 162](https://www.detectionengineering.net/p/dew-162-detonating-ttps-with-agents) (2026-07-08) -- skills supply chain
+- CrowdStrike, [2026 Threat Hunting Report](https://www.crowdstrike.com/en-us/blog/crowdstrike-2026-threat-hunting-report/) (2026-08-03) -- poisoned AI framework packages (claim)
+- Florian Roth, [Why Defensive AI Has a Harder Job Than Offensive AI](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/) (2026-08-12)
+
 ## References
 
 - OWASP, [Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/) — covers prompt injection, training-data poisoning, supply-chain, sensitive-info disclosure, insecure output handling, model DoS, excessive agency
 - OWASP, [Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) — Agent Goal Hijack (ASI01), Identity & Privilege Abuse (ASI03), Human-Agent Trust Exploitation (ASI09), Rogue Agents (ASI10), Least-Agency principle
 - NIST AI Risk Management Framework — used in [governance-mapping.md](../docs/governance-mapping.md)
 - NIST IR 8596, [Cybersecurity Framework Profile for AI (Preliminary Draft)](https://csrc.nist.gov/pubs/ir/8596/iprd) — the "Defend" focus area frames adversarial AI as a defended domain
-- MITRE ATLAS, [Adversarial Threat Landscape for AI Systems](https://atlas.mitre.org/) — v5.4.0 added agentic techniques including Tool Poisoning, Escape to Host, AML.T0096 AI Service API
+- MITRE ATLAS, [Adversarial Threat Landscape for AI Systems](https://atlas.mitre.org/) — calendar-versioned from v2026.05; v2026.09 (Sep 2026) adds multimodal input triggers, agent response biasing, and an AI-honeypot mitigation; v5.4.0 added agentic techniques including Tool Poisoning, Escape to Host, AML.T0096 AI Service API
 - Mandiant, [M-Trends 2026](https://cloud.google.com/blog/topics/threat-intelligence/m-trends-2026) — PROMPTFLUX, PROMPTSTEAL, SesameOp documented; AI-callout malware as a detection class
 - Microsoft Security Blog, [Addressing OWASP Top 10 in Agentic AI](https://www.microsoft.com/en-us/security/blog/2026/03/30/addressing-the-owasp-top-10-risks-in-agentic-ai-with-microsoft-copilot-studio/) (Mar 2026)
 - Adversa AI, [Agentic AI Red Teaming](https://adversa.ai/blog/agentic-ai-red-teaming-p3/) — "Most Innovative Agentic AI Security" RSAC 2026

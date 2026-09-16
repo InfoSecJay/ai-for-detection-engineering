@@ -207,6 +207,31 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 
 ---
 
+## AI Agent and Non-Human Identity (2026 addition)
+
+| Attribute | Value |
+|---|---|
+| **Primary Entities** | Agent or Workload Principal, Tool Call, Target Resource, Owner |
+| **What makes this domain unique** | The principal has a mandate (a system prompt, a blueprint, an execution role) and a narrow expected tool set; the analysis question is whether an action was inside the mandate, and who is accountable. Telemetry is vendor-specific and immature; no ECS or OCSF agent object exists yet. |
+
+**Key Normalized Fields (proposed, pending schema support):**
+- `canonical_user_id`, `identity_class` (`agent` or `workload`), `agent_owner`, `agent_purpose`, `agent_blueprint`
+- `agent.id`, `session_id`, `tool_name`, `tool_args`, `target_resource`, `system_prompt_hash`
+- `source.ip`, `source.as.number`, `user_agent.original`
+- `credential_type`, `credential_age_days`, `oauth_client_id`
+
+**Key Vendor-Specific Fields:**
+- Microsoft Entra Agent ID and Agent 365: agent identity ID, blueprint, owner and sponsor, Conditional Access policy applied; Sentinel `CopilotActivity` and the Agent Identities asset tables
+- Okta Agent SSO: agent object in Universal Directory, Cross App Access token issuance and consumption events in the System Log
+- AWS Bedrock: agent ARN, execution role, `InvokeAgent` CloudTrail events, AgentCore observability
+- Anthropic and OpenAI organization audit logs: API key and workspace identifiers, admin actions
+- MCP servers: OAuth client ID, `server_id`, `tool_invoked`, `auth_method`
+- Coding agents: process lineage for `claude`, `cursor`, `codex` binaries; Cursor hook JSONL (tool call, file access, MCP inventory)
+
+See [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) for typing and ownership and [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) for the detection content.
+
+---
+
 ## Cross-Domain Entity Summary
 
 | Domain | Primary Entity | Core Question |
@@ -220,5 +245,6 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 | Email | Sender + Recipient + Content | Who sent what to whom, with what attachments/links? |
 | DNS | Domain + Query Type | What domains are being resolved, by whom, how often? |
 | Proxy / Web Gateway | User + URL + Action | What web resources are users accessing, and what was blocked? |
+| AI Agent / NHI | Agent Principal + Tool Call + Owner | Was this action inside the agent's mandate, and who is accountable? |
 
 These mappings are reference data. They inform how AI systems should interpret and correlate entities when analyzing alerts from different domains.

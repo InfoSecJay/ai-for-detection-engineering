@@ -409,7 +409,7 @@ Cross-entity correlation requires the entity resolution capabilities described i
 
 ES|QL (Elasticsearch Query Language) is Elastic's pipe-based query language that has seen rapid capability expansion in 2025-2026. Key features relevant to correlation rules:
 
-### LOOKUP JOIN (GA as of 2025)
+### LOOKUP JOIN (Preview 9.0; GA 9.1)
 
 The LOOKUP JOIN command enables dynamic enrichment within a single piped query, fundamentally simplifying data correlation:
 
@@ -431,7 +431,7 @@ ES|QL supports querying across geographically distributed Elasticsearch clusters
 - A single correlation rule can query endpoint data in one cluster and network data in another.
 - Organizations with regional data residency requirements can still run cross-region correlation.
 
-### INLINE STATS (Elasticsearch 9.2)
+### INLINE STATS (Preview 9.2; GA 9.3)
 
 The INLINE STATS command allows aggregation within a piped query without losing the individual event rows:
 
@@ -485,6 +485,14 @@ FROM .alerts-security.alerts-default
 This query finds hosts where building block alerts accumulate enough risk and span enough ATT&CK tactics to warrant a correlated incident.
 
 ---
+
+### September 2026 Additions
+
+- **ES|QL status as of 9.5 (2026-08-04):** LOOKUP JOIN GA 9.1 (lookup index must use `index.mode: lookup`); INLINE STATS GA 9.3; FORK GA 9.4 (up to eight branches); COMPLETION GA 9.3 (LLM call per row, 100-row cap, `timeout` in 9.5); CHANGE_POINT GA 9.2 with `BY` grouping in 9.5; FROM subqueries preview 9.4 and GA 9.5, which let a correlation rule union a live window over raw events with a precomputed daily rollup in one statement; per-aggregation `WHERE` filters on STATS, which are the documented pattern for conditional aggregation (baseline versus today) used in [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md).
+- **Higher-order rules in the wild.** Elastic published thirty-plus ES|QL "higher-order" rules that run over the alerts index (entity correlation, first-seen rule per entity via `MIN(@timestamp)`, cross-domain joins, observability plus security) and reported them producing 20 to 30 incidents a day (Security Labs, 2026-04-02). That is the shape of Tiers 1, 4, and 6 of the [correlation catalog](../correlation-rules/correlation-rule-catalog.md), from the vendor.
+- **Entity stores moved to query pipelines.** Elastic's 9.4 entity store replaced transform-based extraction with scheduled ES|QL pipelines and `LOOKUP JOIN`, keys IdP-backed users as `user:<email>@<provider>` and endpoint-observed users as `user:<name>@<host.id>@local`, auto-resolves user records sharing `user.email` every five minutes, and excludes shared accounts from the local namespace (Security Labs, 2026-08-24). Sentinel's UEBA added a behaviors layer with structured "who did what to whom" summaries. The entity-resolution prerequisite in this document is now a use case: [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md).
+- **ATT&CK v19 changed the tactic count.** Defense Evasion is now Stealth (TA0005) plus Defense Impairment (TA0112). Kill-chain rules that fire on distinct-tactic counts (catalog Tier 2) count differently after re-tagging; re-baseline thresholds deliberately ([UC-36](../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md)).
+- **LLM verdicts inside rules.** COMPLETION lets a higher-order rule ask a model for a verdict and filter on it (Elastic ships prebuilt examples). Treat it as UC-11 executed by the rule engine: same calibration, injection, and cost controls, and it is a triage step, not a correlation step.
 
 ## Key Takeaways for Detection Engineering Teams
 

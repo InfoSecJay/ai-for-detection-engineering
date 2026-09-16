@@ -24,7 +24,7 @@ A working example of generating prioritized portfolio-level narratives from dete
 
 ## Model Choice
 
-Default: **Claude Sonnet 4.6**.
+Default: **Claude Sonnet 5**.
 
 Why: Synthesis over structured numerical data with narrative output; Sonnet handles this reliably. Haiku occasionally misses cross-rule patterns; Opus is overkill for the per-rule extraction step. Two-pass design uses Sonnet for both passes for consistency.
 

@@ -24,6 +24,18 @@ This repo's credibility depends on drawing a clear line between what is an AI pr
 
 Use cases, concepts, and frameworks should apply regardless of SIEM/SOAR platform. Where concrete examples help, reference Elastic, Splunk, or Microsoft Sentinel as illustrative implementations — not requirements.
 
+### Be Industry-Generic
+
+No real industry vertical, country, region, company, or customer may appear as the environment being described in an example, narrative, benchmark table, or CTI sample. Use bracket placeholders (`[sector]`, `[region]`, `[org]`) or neutral phrasing. Threat-report citations may name what the source names; the environment in our examples never has a sector.
+
+### Keep New Text ASCII
+
+New and edited text uses plain ASCII: `--` for a dash, straight quotes, no arrows or emoji. Older files are not churned for punctuation alone.
+
+### Cite and Date
+
+Every external claim carries a source link and a date. Vendor numbers are labelled as claims. Threat facts are marked observed (an incident is cited) or predicted (a forecast).
+
 ### Be Specific and Operational
 
 - No vendor marketing language
@@ -40,7 +52,7 @@ Use cases, concepts, and frameworks should apply regardless of SIEM/SOAR platfor
 
 ## Use Case Numbering
 
-Use cases are numbered sequentially (UC-01 through UC-XX). If adding a new use case, use the next available number and add it to the appropriate category directory.
+Use cases are numbered sequentially (UC-01 through UC-36 as of September 2026). If adding a new use case, use the next available number, add it to the appropriate category directory, and add its row to both `README.md` and `use-cases/README.md`. Run the relative-link check before opening a pull request.
 
 ## Code of Conduct
 

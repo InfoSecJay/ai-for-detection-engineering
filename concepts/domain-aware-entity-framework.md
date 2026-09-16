@@ -590,6 +590,30 @@ signal_quality_weights:
 
 ---
 
+### AI Agents and Non-Human Identities (2026 addition)
+
+**Primary observable differentiator**: The principal is a workload or an agent, not a person, and its "normal" is narrow: a fixed set of tools, targets, and cadences. Deviation from that set is the signal; human-style baselines do not apply.
+
+| Tier | Field | Description |
+|------|-------|-------------|
+| Primary | `canonical_user_id` with `identity_class` in (`workload`, `agent`) | The typed principal from [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md); for agents, the registry object ID (Entra agent identity, Okta agent, Bedrock agent) |
+| Primary | `agent.id` / `agent_owner` | Which agent, and the accountable human |
+| Primary | `tool_name` / `event.action` | The tool call or API action the agent made |
+| Secondary | `session_id` / `tool_args` / `target_resource` | What the call touched; the sequence within one agent run |
+| Secondary | `source.ip`, `source.as.number` | Where the principal acted from; a workload that moves ASNs has been stolen |
+| Supporting | `system_prompt_hash` / `agent_blueprint` | Which mandate the agent was running under |
+| Supporting | `credential_type`, `credential_age_days` | NHI hygiene fields (OWASP NHI Top 10) |
+
+**Domain-specific signal quality indicators**:
+- Tool diversity: an agent whose distinct-tool count rises above its allow-list has been hijacked or reconfigured.
+- Interactive use of a non-human identity: a human logging on as a service account or API key is a strong anomaly (OWASP NHI-10).
+- Owner absence: an NHI or agent with no owner in the identity lookup is a finding on its own.
+- Tempo: many distinct discovery calls from one principal in seconds with near-zero think time is the agentic-actor signature the 2026 vendor reports describe.
+
+Sources of these fields in 2026: Microsoft Entra Agent ID and Agent 365 (agent identities, blueprints, owners), Okta Agent SSO (agents in Universal Directory with short-lived Cross App Access tokens), Bedrock agents and AgentCore (agent ARNs and execution roles), Anthropic and OpenAI organization audit logs, MCP server logs (OAuth client IDs), coding-agent telemetry (Cursor hooks, Claude Code process lineage). See [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) for the detection content and [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md) for agent-shaped profiles.
+
+---
+
 ## Cross-Domain Considerations
 
 ### Field Mapping Conflicts

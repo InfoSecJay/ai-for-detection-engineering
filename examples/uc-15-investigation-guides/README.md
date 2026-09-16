@@ -24,7 +24,7 @@ A working example of generating structured investigation guides from detection r
 
 ## Model Choice
 
-Default: **Claude Sonnet 4.6**.
+Default: **Claude Sonnet 5**.
 
 Why: Investigation guide generation requires reasoning about detection logic and producing structured prose. Haiku occasionally misses subtle query nuances; Opus is overkill for a per-rule task with bounded context. Sonnet hits the right quality/cost balance.
 
@@ -43,7 +43,7 @@ Incremental on new/changed rules: ~$30/month at typical change rate.
 
 1. Load `prompt.md` as system + user templates
 2. Load `golden-set.yaml` 
-3. For each entry, render prompt with rule content, call Claude Sonnet 4.6
+3. For each entry, render prompt with rule content, call Claude Sonnet 5
 4. Parse JSON response, validate against schema
 5. Run scorers per `eval-runner.md`
 6. Compare against gates: `schema_valid >= 99%`, `field_grounding_pass >= 95%`, `hallucination = 0%`

@@ -93,6 +93,15 @@ If an AI agent asks "show me all failed logins for user jsmith in the last 24 ho
 
 ---
 
+### 2026 Addition: The Canonical Identity Key and Agent Telemetry
+
+Two fields joined the "must be reliably populated" list in 2026:
+
+- **`canonical_user_id` and `identity_class`** on every identity-bearing event. Attackers log in (malware-free intrusions were 82% of one vendor's detections in 2025; identity weaknesses featured in nearly 90% of another's investigations), and a user that appears as `jsmith`, `CORP\jsmith`, and `jsmith@corp.example` is three thin entities to every rule that joins on the user. The pipeline step and the lookup index are in the [identity resolution pattern](../correlation-rules/identity-resolution-pattern.md); the program component, including non-human and AI-agent identities, is [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md).
+- **Agent and AI-service telemetry** as first-class sources: identity-provider agent objects (Entra Agent ID, Okta agent identities), Microsoft 365 Copilot and Agent 365 activity, Anthropic and OpenAI organization audit logs, Bedrock invocation logs, MCP server logs, and endpoint process lineage for coding-agent CLIs. The [threat priorities](../docs/threat-priorities-2026-2027.md) list the logs to own per item; [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) consumes them.
+
+Field-population monitoring applies to both: a resolution rate below 95% on identity-bearing events is a Pillar 1 failure that every entity-centric use case inherits.
+
 ## 1.2 Enrichment with Security Context
 
 ### The Rule: Alert Enrichment Is a SIEM/SOAR Function, Not AI

@@ -164,7 +164,7 @@ for band, results in bins.items():
 ## Run Cadence
 
 - **Per PR** touching either prompt or post-processing
-- **Nightly** with pinned model versions for both Pass 1 (Haiku 4.5) and Pass 2 (Sonnet 4.6)
+- **Nightly** with pinned model versions for both Pass 1 (Haiku 4.5) and Pass 2 (Sonnet 5)
 - **Weekly** against sampled production alerts (with redaction per privacy doc)
 - **On any model version change** — parallel-run for 14 days minimum before cutover
 - **On every prompt template change to PASS 1 routing** — full regression including all adversarial tests

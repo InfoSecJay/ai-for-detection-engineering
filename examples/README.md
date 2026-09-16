@@ -44,7 +44,7 @@ For each example use case directory, you'll find:
 | `golden-set.yaml` | Hand-curated input/expected-output pairs |
 | `eval-runner.md` | Pseudocode + scoring logic for the eval harness |
 
-The prompts are written for Anthropic's Claude API (Sonnet 4.6 default; UC-19-style use cases should use Opus 4.7). Translation to OpenAI / open-weight model APIs is mechanical — message structure differs, the prompt content does not.
+The prompts are written for Anthropic's Claude API (Sonnet 5 default; UC-19-style use cases should use Opus 5; the UC-32 example keeps Haiku 4.5 for routing). Translation to OpenAI / open-weight model APIs is mechanical — message structure differs, the prompt content does not.
 
 Eval runners are **pseudocode**, not runnable code, by design. Production-quality eval frameworks (`promptfoo`, `LangSmith`, `Braintrust`, `Inspect AI`) handle the mechanics; the value of these examples is the *scoring logic*, which is use-case-specific. See [validation-harness.md](../concepts/validation-harness.md) for the spec these examples implement.
 

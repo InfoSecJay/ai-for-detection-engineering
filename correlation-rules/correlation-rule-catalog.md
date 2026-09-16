@@ -12,6 +12,8 @@ This catalog contains 55 production-ready ES|QL correlation rules for Elastic Se
 
 ---
 
+> **ATT&CK v19 note (added September 2026).** ATT&CK v19 (2026-04-28) split Defense Evasion into Stealth (TA0005) and Defense Impairment (TA0112). Tier 2 rules that count distinct tactics (CORR-2A, CORR-2H, CORR-4G) will count differently once rules are re-tagged; re-baseline their thresholds as part of [UC-36](../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md) rather than letting the fire rate drift. The entity resolution prerequisite for the cross-domain rules is now a full use case, [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md), and the per-entity precompute that Tier 3 feeds is [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md). Agent identities (Entra Agent ID, Okta agent identities, Bedrock agent roles, MCP clients) belong in the typed entity key as `identity_class: agent`; a Tier 7 for agent telemetry correlation remains future work.
+
 ## Catalog Structure
 
 ```

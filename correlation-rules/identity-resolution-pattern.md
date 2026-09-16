@@ -4,6 +4,8 @@ A reference design for the `lookup-identity-resolution` index that powers cross-
 
 The pattern generalizes beyond CORR-5E. Any cross-domain rule joining on `user.name`, `user.email`, or `user.id` benefits from a shared identity-resolution lookup.
 
+> **September 2026:** this pattern is now the implementation core of [UC-33: Identity and Non-Human Identity Resolution](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md), which extends the schema below with `identity_class`, agent fields, and resolution confidence, bounds the AI role to adjudicating ambiguous links, and records what the platforms' native entity stores do and do not resolve.
+
 ---
 
 ## The Problem

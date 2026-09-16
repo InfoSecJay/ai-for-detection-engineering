@@ -201,3 +201,9 @@ Five patterns recur across mitigations. Build them into your platform once, reus
 5. **Golden-set regression**: A versioned set of input/expected-output pairs run on every prompt, model, or schema change. See [validation-harness.md](validation-harness.md).
 
 If a use case can't apply at least three of these patterns, it's not ready for production.
+
+### 9. Empty results and silent tool failure (added September 2026)
+
+**What it looks like.** The agent queries a field that does not exist, the query engine returns zero rows and no error, and the agent concludes there is nothing to find. The best public account is a July 2026 detection-validation post-mortem: "Splunk returns empty results with no error when you query a nonexistent field... Without knowing what to expect, the agent cannot tell a bad query from a real pipeline failure." The same failure hides behind a stopped transform (UC-32), an unsynced disposition field (UC-30), or a rate-limited corpus API (UC-34).
+
+**Mitigations.** A schema knowledge base per source so the agent knows what a populated result looks like; field-population checks before conclusions ("this field is populated 99% of the time, so zero rows is a finding, not an absence"); explicit staleness and availability flags in every precomputed input, with a prompt rule that lowers confidence when they are set; and a diagnose-only path for pipeline problems so the agent reports the gap instead of "fixing" it. The [UC-32 example](../examples/uc-32-entity-context/) gates on this behavior.
