@@ -73,7 +73,7 @@ Pipeline-side anomaly detection: when a new source IP or new event_dataset value
 
 ### 6. Cost Estimation Pre-Ingest
 
-Given a sample, the AI estimates ingest volume and storage cost in your SIEM. Pairs with [UC-29](29-siem-cost-data-tiering.md). Helps the architecture review decide tiering before the firehose is opened.
+Given a sample, the AI estimates ingest volume and storage cost in your SIEM. Pairs with [UC-29](../strategic/29-siem-cost-data-tiering.md). Helps the architecture review decide tiering before the firehose is opened.
 
 ## AI Approach
 
@@ -262,7 +262,7 @@ Recommended action:
 - **Prerequisite — Pillar 1 (Data Foundations)**: This use case *is* the Pillar 1 acceleration story. But you must already have the underlying capability to deploy parsers as code.
 - **Prerequisite — Pillar 4 (Technology Stack)**: Programmatic ingest pipeline configuration (Elastic Fleet, Splunk Cloud REST, Sentinel API, etc.).
 - [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — Drift in field population is a leading indicator of detection drift.
-- [UC-29: SIEM Cost & Data Tiering Optimization](29-siem-cost-data-tiering.md) — Cost estimation pre-ingest pairs with tiering decisions.
+- [UC-29: SIEM Cost & Data Tiering Optimization](../strategic/29-siem-cost-data-tiering.md) — Cost estimation pre-ingest pairs with tiering decisions.
 - [UC-26: Continuous Detection Validation](26-continuous-detection-validation.md) — A parser change is a great moment to re-validate downstream rules.
 
 ## Complexity Assessment
@@ -286,7 +286,7 @@ Recommended action:
 ## Related Use Cases
 
 - [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — Drift in field population is the upstream cause of drift in detection.
-- [UC-29: SIEM Cost & Data Tiering Optimization](29-siem-cost-data-tiering.md) — Onboarding decisions are tiering decisions.
+- [UC-29: SIEM Cost & Data Tiering Optimization](../strategic/29-siem-cost-data-tiering.md) — Onboarding decisions are tiering decisions.
 - [UC-26: Continuous Detection Validation](26-continuous-detection-validation.md) — Validates that parser changes don't silently break detection.
 - [UC-24: Cross-SIEM Rule Migration](24-cross-siem-rule-migration.md) — Migration projects often require parallel onboarding of the same sources to the new platform.
 - [UC-06: MITRE ATT&CK Posture Scoring](../posture-assessment/06-mitre-attack-posture-scoring.md) — Telemetry availability is the floor under all posture scoring; new sources unlock new technique coverage.
