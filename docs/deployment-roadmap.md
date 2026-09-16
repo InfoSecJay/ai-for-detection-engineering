@@ -1,6 +1,6 @@
 # Deployment Roadmap
 
-A phased adoption plan for the 23 use cases in this repository, organized by SOC size archetype, dependency order, and expected time-to-value. Read this **after** the [Prerequisites](../prerequisites/) section. If you do not pass the [readiness checklist](../prerequisites/readiness-checklist.md) at ≥60% per pillar, fix the foundations first — every roadmap below assumes the pillars are in place.
+A phased adoption plan for the 36 use cases in this repository, organized by SOC size archetype, dependency order, and expected time-to-value. Read this **after** the [Prerequisites](../prerequisites/) section. If you do not pass the [readiness checklist](../prerequisites/readiness-checklist.md) at ≥60% per pillar, fix the foundations first — every roadmap below assumes the pillars are in place.
 
 ---
 
@@ -14,7 +14,7 @@ A phased adoption plan for the 23 use cases in this repository, organized by SOC
 
 This is a recommended sequence, not a mandate. Local constraints (vendor contracts, regulatory scope, available data sources) will reorder some steps.
 
-The roadmap covers all **31 use cases** in the catalog.
+The roadmap covers all **36 use cases** in the catalog. Updated September 2026 for the entity context layer (UC-32, UC-33), the corpus tool layer (UC-34), the threat-informed roadmap method (UC-35), and ATT&CK re-mapping (UC-36); see the [building blocks guide](detection-program-building-blocks.md) for the block-level build order these phases implement.
 
 ---
 
@@ -113,6 +113,33 @@ UC-30 (Self-Optimizing Tuning) ─ closed-loop variant of UC-03
 UC-31 (Detection Content Provenance) ─ cross-cutting governance layer
                                         ├─ consumed by UC-19, UC-24, UC-30 (AI generation tracking)
                                         └─ produces audit evidence for UC-28
+
+===========================================================================
+2026 H2 ADDITIONS (UC-32 through UC-36)
+===========================================================================
+
+UC-33 (Identity & NHI Resolution) - foundational; extends Pillar 1
+                                     |- produces canonical_user_id + identity_class
+                                     |- consumed by UC-32, UC-25, UC-02, UC-09, correlation Tiers 1/2/5
+                                     `- depends on IAM partnership and sources of record
+
+UC-32 (Entity Behavior Profile) - precompute layer for triage
+                                   |- DEPENDS ON UC-33 (canonical key)
+                                   |- shares the user x rule x day grain with UC-02
+                                   `- consumed by UC-11 (verdict prompt) and UC-14 (first tool call)
+
+UC-34 (Corpus-Grounded DE via MCP) - tool layer for content work
+                                      |- consumed by UC-19, UC-17, UC-24, UC-26, UC-35, UC-36
+                                      `- depends on DaC + CI (Pillar 4) and MCP client governance
+
+UC-35 (Threat Landscape to Backlog) - quarterly roadmap method
+                                       |- consumes UC-34 corpus tools + UC-06 posture scores
+                                       `- feeds UC-07, UC-19, UC-26, correlation catalog backlog
+
+UC-36 (ATT&CK Detection Strategy Re-mapping) - metadata currency
+                                                |- consumes UC-34 (ATT&CK tools) + UC-17 (matching method)
+                                                |- feeds UC-06 (DET coverage dimension)
+                                                `- re-baselines correlation Tier 2 tactic thresholds
 ```
 
 Read the DAG as a partial order. **Anything left of an arrow must be in production (not pilot) before the right-side use case is reliable.**
@@ -136,8 +163,11 @@ A small SOC should adopt a minimum viable AI footprint. Focus on use cases that 
 | 4 | 12–18 | Triage assist (shadow only) | UC-13 (NL query), UC-12 (cluster narratives — read-only) | Analysts use NL query daily; cluster narratives reviewed but not auto-actioned |
 | 5 | 12–18 | Compliance evidence + provenance | UC-28 (lite — single framework only) + UC-31 (signing pipeline) | Audit-ready evidence package for at least one compliance framework; rule signing in CI |
 | 6 | 18+ | New attack surface coverage | UC-25 (AI Agent Detection — defensive content for any AI tools the org runs) | Detection content for OWASP Agentic Top 10 if applicable |
+| 1b | 0-6 (parallel) | Identity key | UC-33 (humans and service accounts only; no LLM adjudication yet) | `canonical_user_id` on IdP and endpoint events; shared accounts typed |
+| 4b | 12-18 (parallel) | Corpus grounding for the DE | UC-34 (hosted corpus tools only; read-only SIEM token) | Corpus search step in the PR checklist; no write tools exposed to agents |
+| Quarterly | Ongoing | Read the priorities | UC-35 (consume the published [threat priorities](threat-priorities-2026-2027.md); do not run the full method) | Top-five items reviewed against telemetry each quarter |
 
-**Do not attempt** UC-06, UC-07, UC-08, UC-09, UC-10, UC-11, UC-14, UC-19, UC-20, UC-21, UC-22, UC-24, UC-26, UC-27, UC-29, UC-30 at this size. The ROI does not justify the engineering, and you lack the validation capacity. UC-24 (migration) becomes relevant only if you're actively migrating SIEMs.
+**Do not attempt** UC-06, UC-07, UC-08, UC-09, UC-10, UC-11, UC-14, UC-19, UC-20, UC-21, UC-22, UC-24, UC-26, UC-27, UC-29, UC-30, UC-32, UC-36 at this size. The ROI does not justify the engineering, and you lack the validation capacity. UC-24 (migration) becomes relevant only if you're actively migrating SIEMs.
 
 ### Medium SOC (10–25 people)
 
@@ -159,6 +189,10 @@ The sweet spot for this repository. Most use cases are achievable in 18–24 mon
 | 11 | 24+ | AI agent detection | UC-25 (when agent telemetry is ingested) | Detection content for org's agent surface; OWASP Agentic Top 10 coverage |
 | 12 | 24+ | Closed-loop tuning | UC-30 (only after UC-03 + UC-26 mature) | Auto-eligibility policy approved; first 10 closed-loop tunings deployed and monitored |
 | 13 | Project-driven | Cross-SIEM migration | UC-24 (only if migrating SIEMs) | Bulk migration project, semantic dedup against target library |
+| 14 | 0-9 (parallel, foundational) | Identity and entity context | UC-33, then UC-32 | Canonical key on >=95% of identity-bearing events; `identity_class` populated; entity profile tool live before UC-11 leaves shadow |
+| 15 | 6-18 (parallel) | Corpus-grounded content loop | UC-34 | Search-before-create in the PR checklist; grounding report on every AI-drafted rule; MCP config reviewed as code |
+| 16 | Quarterly from month 9 | Threat-informed roadmap | UC-35 | Ranked backlog consumed by sprint planning; quarterly diff published |
+| 17 | 12-24 | ATT&CK re-mapping | UC-36 | v19 re-tag complete; Tier 2 thresholds re-baselined; DET/AN sidecar for the top-priority techniques |
 
 **Defer or skip** UC-05 (limited ROI without dedicated data scientist), UC-14 (skip until UC-11 mature), UC-19 (treat as research project), UC-20 (skip — needs telemetry not yet present), UC-30 (skip until UC-03 demonstrably mature).
 
@@ -181,6 +215,10 @@ Full catalog adoption is realistic over 24–36 months. Run multiple workstreams
 | Parallel: D | 12–24 | New attack surface | UC-25 (AI Agent Detection) | Detection content for agent telemetry; OWASP Agentic Top 10 + ATLAS v5.4.0 coverage |
 | Parallel: E | 18–30 | Closed-loop tuning | UC-30 | Auto-eligibility policy approved; rollback infrastructure exercised; first quarter of closed-loop deployments measured |
 | Project: F | As needed | Cross-SIEM migration | UC-24 | Triggered by SIEM migration project; semantic dedup against target library; phased cutover |
+| Parallel: G | 0-12 | Identity and entity context | UC-33, UC-32 | Canonical key and class on all identity-bearing telemetry including agents; entity profile tool consumed by UC-11 and UC-14; link-precision audit monthly |
+| Parallel: H | 6-18 | Corpus tool layer | UC-34 | Internal corpus indexed alongside public; grounding report mandatory on AI-drafted PRs; skills and MCP servers inventoried |
+| Quarterly | From month 6 | Threat-informed roadmap | UC-35 | Full four-track method run quarterly; ranking feeds every workstream's backlog |
+| Parallel: I | 12-24 | ATT&CK re-mapping | UC-36 | Corpus-wide DET/AN mapping; DET coverage dimension in UC-06 scores; monthly agile-release sync |
 
 ---
 
@@ -221,6 +259,11 @@ Use these as gates before any use case moves from pilot to production. They map 
 | UC-29 | Field-level filtering Phase 1 deployed without detection impact; documented Phase 1 savings | Continuous tier-optimization recommendations; finance-side reporting integrated | Phase 2+ tiering change causes detection regression discovered post-incident |
 | UC-30 | Closed-loop on one rule family for 60 days with ≥95% accurate auto-tunings | Auto-eligibility policy CISO-approved; rollback exercised in staging | Rollback trigger fires on ≥3 deployments in any 30-day window |
 | UC-31 | Cosign in CI for new rules; provenance metadata schema deployed; legacy provenance inference run on existing corpus | All deployed rules signed; modification anomaly alerts routed to DE on-call; AI-generated rule audit ≥95% complete | Modification anomaly detected with high composite score (insider threat suspected) |
+| UC-32 | Transforms green for 30 days; profile served for 50 sampled alerts matches manual computation; `data_stale` path exercised by pausing a test transform | Profile in every UC-11 verdict prompt; flag-honoring gate at 100% in the eval; disposition sync live | Any verdict that cited a stale profile; identity fragmentation rate above 5% |
+| UC-33 | Resolution rate >=95% on the first two identity sources; 100-link audit precision >=98%; privileged links routed to humans | All identity-bearing sources resolved; `identity_class` on every principal; agents mapped with owners | Wrong merge of a privileged or agent principal; resolution rate drop after a source change |
+| UC-34 | Grounding report on 20 AI-drafted rules reviewed; duplicate rate versus corpus below 5%; no write tools in agent config | Search-before-create mandatory; validation evidence attached to every PR; license carried on adapted rules | Agent modifies pipeline or SIEM configuration; unattributed adapted rule merged |
+| UC-35 | Ranking reproduces the prior quarter's manual priorities on the top five; every claim traces to a fetched source | Quarterly cadence; backlog consumed by sprint planning; diff published | Ranking rests on a single publisher class; observed/predicted labels missing |
+| UC-36 | v19 re-tag complete; Tier 2 fire rate re-baselined; DET/AN mapping on the top 50 techniques reviewed | Corpus-wide mapping; DET coverage in posture scores; monthly agile-release diff | Model emits identifiers absent from the STIX bundle; kill-chain alert rate shifts without a threshold decision |
 
 ---
 
@@ -249,27 +292,32 @@ The 2026 vendor landscape ([vendor-landscape.md](../references/vendor-landscape.
 | UC-05 Temporal Patterns | n/a | Have a data scientist | Skip if no DS capacity |
 | UC-06 ATT&CK Posture | Splunk Detection Studio (Splunk shop) or Sentinel MCP Graph (Sentinel shop) | Multi-platform; need vendor-neutral methodology | Splunk Detection Studio, Sentinel MCP Graph Tool |
 | UC-07–UC-10 Posture Assessment | n/a | Strategic depth uncommon in vendors | Build — strategic differentiation |
-| UC-11 Triage Verdicts | Single platform; vendor-aligned | Multi-platform; transparency required | Charlotte AI, Microsoft Security Analyst Agent, Google TIN, Hunters, Prophet, Datadog, every named startup |
+| UC-11 Triage Verdicts | Single platform; vendor-aligned | Multi-platform; transparency required; entity context the vendor lacks (UC-32) | Charlotte AI, Microsoft Security Alert Triage Agent (GA for email and collaboration, Aug 2026), Elastic Alert Zero (9.5), Google TIN (free trial through Aug 2026, not GA), Hunters, Prophet, Datadog, every named startup |
 | UC-12 Cluster Narratives | All major XDR vendors | Vendor-neutral / multi-platform | Elastic Attack Discovery, Microsoft, Splunk |
 | UC-13 NL Alert Query | Vendor copilots | Federated query across platforms | Sentinel MCP, Sumo Mo Copilot, Elastic AI Assistant, Anvilogic Monte |
-| UC-14 Agentic Investigation | Tier-1 SIEM + budget for agent | Need read-only / audit-heavy / multi-platform | Microsoft Security Analyst Agent, Google TIN, AgentiX Case Investigation, every startup |
+| UC-14 Agentic Investigation | Tier-1 SIEM + budget for agent | Need read-only / audit-heavy / multi-platform | SentinelOne Purple AI zero-click (GA Jun 2026), Cortex AgentiX (FedRAMP Moderate/High Jul 2026), Microsoft agents, Google TIN (trial), every startup; vendor autonomy claims remain unmeasured |
 | UC-15 Investigation Guides | Inline-in-console preference | Bulk backfill across rule corpus; version-controlled output | Splunk SOP Agent, Anvilogic Monte |
 | UC-16 Observable Extraction | n/a | Cross-format parsing | Build — uncommon coverage |
 | UC-17 Rule Comparison | n/a | Foundation for UC-24 | Build — uncommon coverage |
 | UC-18 Rule Quality | n/a | Semantic quality vs. syntactic | Build — vendor versions are syntactic only |
-| UC-19 Rule Generation | Single platform | Multi-platform output, rigorous validation harness | Splunk Detection Builder, Panther AI Detection Builder, Sublime ADÉ, CardinalOps TI-Ops, Uncoder AI |
+| UC-19 Rule Generation | Single platform | Multi-platform output, rigorous validation harness, corpus-grounded search-before-create (UC-34) | Elastic AI rule creation with live preview (9.4, ES\|QL only), Splunk Detection Builder (alpha), Panther AI Detection Builder (PRs with tests), Sublime ADÉ, Uncoder AI |
 | UC-20 Workflow Optimization | n/a | Have the workflow telemetry | Build — uncommon coverage |
 | UC-21 CTI Synthesis | CardinalOps TI-Ops if in stack | Custom posture integration | CardinalOps, SOC Prime |
 | UC-22 Program Health Reporting | n/a | Narrative reports beyond dashboards | Build — uncommon coverage |
 | UC-23 Synthetic Test Data | Panther bundles tests with rules | Multi-platform test data generation | Panther AI Detection Builder |
 | **UC-24 Cross-SIEM Migration** | **Vendor-supported pair (Splunk→Sentinel via MS, Splunk→Elastic via Elastic)** | Direction not vendor-supported, or need cross-vendor neutrality | **Microsoft Sentinel SIEM Migration, Elastic Automatic Migration, SOC Prime Uncoder AI v2** |
-| **UC-25 AI Agent Detection** | Exabeam ABA / SentinelOne Prompt AI Agent Security in stack | Custom agent surface; multi-platform; on-prem | **Exabeam ABA, SentinelOne, Microsoft Agent 365** |
+| **UC-25 AI Agent Detection** | Exabeam ABA / SentinelOne Prompt AI Agent Security / Microsoft Agent 365 (GA May 2026) in stack | Custom agent surface; multi-platform; on-prem; agents typed in your own identity lookup (UC-33) | **Exabeam ABA, SentinelOne, Microsoft Agent 365, Defender for Identity agent inventory** |
 | **UC-26 Continuous Detection Validation** | AttackIQ / Picus / Cymulate / SafeBreach | Custom test environment; tight SIEM-native CI integration | **AttackIQ, Picus, Cymulate, AiStrike, LimaCharlie** |
 | **UC-27 Log Source Onboarding** | SentinelOne Observo, Axoflow, Cribl AI | Multi-platform parser generation | **SentinelOne Observo AI, Axoflow, Bronto** |
 | **UC-28 Compliance Mapping** | n/a | All compliance regimes | **Build — uncommon vendor coverage** |
 | **UC-29 SIEM Cost & Tiering** | Cribl, Edge Delta, Axoflow if in stack | Cross-vendor analysis | **Cribl Stream, Edge Delta, Axoflow, ReliaQuest reference** |
 | **UC-30 Self-Optimizing Tuning** | Hunters Pathfinder, Prophet, Intezer if in stack and you accept their policies | Custom auto-eligibility policy; full audit-trail control | **Hunters Pathfinder, Prophet, Intezer, LimaCharlie** |
 | **UC-31 Detection Content Provenance** | n/a | All environments | **Build — no vendor offers full detection-content signing today** |
+| **UC-32 Entity Behavior Profile** | Platform entity page and risk engine suffice for human readers | Disposition-aware history and a machine-readable contract with reliability flags for agents | Elastic Entity Analytics, Sentinel UEBA, Splunk RBA (risk only; none expose the profile contract) |
+| **UC-33 Identity & NHI Resolution** | Single IdP; vendor ITDR covers the IdP's own telemetry | Cross-platform canonical key on endpoint, cloud, and email events; agents typed with owners | Okta (Permiso), Microsoft Defender for Identity, Cisco Identity Intelligence, Elastic entity resolution (9.4) |
+| **UC-34 Corpus-Grounded DE via MCP** | Single platform whose vendor MCP covers the loop | Multi-corpus, multi-platform, repository-bound; license tracking | Vendor MCP servers (Sentinel, Splunk 2.0, Elastic Agent Builder, Google, Panther, Datadog); community: Security Detections MCP, Detection Explorer API |
+| **UC-35 Threat Landscape to Backlog** | n/a | All environments; consume the published priorities if you cannot run the method | Build -- vendor threat reports are inputs, not the ranking |
+| **UC-36 ATT&CK Re-mapping** | n/a | All environments | Build -- no vendor or community corpus maps to Detection Strategies yet; Elastic tooling handles v18/v19 technique conversion |
 
 **Key build-vs-buy principles**:
 

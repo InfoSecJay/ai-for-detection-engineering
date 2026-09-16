@@ -147,17 +147,18 @@ You do not need to map every subcategory. Focus on the ones your auditor or risk
 
 ---
 
-## EU AI Act — Aug 2, 2026 Enforcement (Hard Deadline)
+## EU AI Act -- High-Risk Obligations Delayed to Dec 2, 2027
 
 For organizations within scope of the EU AI Act:
 
-- **Article 15 enforcement is Aug 2, 2026.** Annex III high-risk AI obligations become enforceable. Article 15 (accuracy, robustness, cybersecurity) and **automatic logging** requirements are mandatory; penalties up to €15M or 3% of global turnover.
+- **The Aug 2, 2026 date moved.** The June 2026 "Digital Omnibus" political agreement between the European Parliament and Council pushes standalone Annex III high-risk obligations (Articles 9-17 for providers, Article 26 for deployers) from 2026-08-02 to **2027-12-02**, and Annex I obligations for AI embedded in regulated products to 2028-08-02. As of the sources checked in September 2026 this was a provisional agreement pending formal adoption and Official Journal publication; re-check EUR-Lex before planning against it. Article 50 transparency duties (disclosure of AI interaction, marking of synthetic content) were not delayed.
+- **What still applies.** Article 15 (accuracy, robustness, cybersecurity) and Article 12 automatic logging remain the obligations for high-risk systems; the penalties (up to EUR 15M or 3% of global turnover) are unchanged. The delay buys time, not exemption.
 - **Most SOC AI use cases are not high-risk** under Annex III categorization. Detection engineering AI is generally not "biometric identification," "education," "employment," or "essential services" use cases as defined.
 - **Use cases approaching high-risk territory**:
   - **UC-20 (Workflow Optimization)** if used for analyst performance evaluation could implicate "employment, workers management" — handle with HR/Legal involvement.
   - **UC-25 (AI Agent & MCP Activity Detection)** intersects Article 15 logging requirements when applied to monitor high-risk AI systems in your environment. Treat agent telemetry as a compliance artifact.
   - **UC-30 (Self-Optimizing Closed-Loop Tuning)** if it makes consequential autonomous decisions affecting individuals (rare but possible if tuning affects user-facing detections).
-- **AI agent logging requirements** are particularly sharp. Help Net Security (Apr 16, 2026) detailed the logging mandate: structured, tamper-evident, retained for the period the high-risk AI is in service. Pair UC-25 with UC-31 (provenance) to satisfy.
+- **AI agent logging requirements** are particularly sharp. Help Net Security (Apr 16, 2026) detailed the logging mandate: structured, tamper-evident, retained for the period the high-risk AI is in service. Pair UC-25 with UC-31 (provenance) to satisfy. The December 2027 date is the deadline, not the start; the telemetry has to exist for the retention period before then.
 - **General-purpose AI (GPAI) provider obligations** fall on the LLM vendor, not on you as a deployer. You inherit deployer obligations: transparency to users about AI involvement, human oversight, monitoring.
 - **Documentation is the practical hammer**: the Use Case Charter + Data Handling Record + Validation Evidence cover most deployer documentation expectations.
 
@@ -173,11 +174,13 @@ The Preliminary Draft (Dec 2025 / Jan 2026) introduces three Focus Areas relevan
 
 The "Defend" focus area is the first US standards body framing of detection-engineering AI as a controllable domain. Map your use cases to it explicitly in the Use Case Charter.
 
+Status as of September 2026: still the Initial Preliminary Draft. The comment period closed 2026-01-30 and NIST ran a January workshop and three spring working sessions, but no initial public draft had been published. Do not cite it as a standard; cite it as a lens.
+
 NIST followed up on April 7, 2026 with a concept note for an **AI RMF Profile on Trustworthy AI in Critical Infrastructure** (Energy, Water, Healthcare, Financial Services). If your environment is in critical infrastructure scope, this profile will become an additional alignment target later in 2026.
 
-## NIST 800-53 COSAiS Overlays (Q3 2026 Drafts)
+## NIST 800-53 COSAiS Overlays (Drafts Still Pending)
 
-The Control Overlays for Securing AI Systems are the operationalization of 800-53 controls for AI. First overlay drafts due Q3 2026, Predictive AI first, generative AI to follow. If your environment runs federal or federal-adjacent compliance (FedRAMP, FISMA, CMMC), these overlays will become the substrate for AI-system control assessments.
+The Control Overlays for Securing AI Systems are the operationalization of 800-53 controls for AI. As of September 2026 only the "Using and Fine-Tuning Predictive AI" use case has a published annotated-outline discussion draft (2026-01-08); the two agent-relevant overlays (single-agent and multi-agent systems) have no published draft, and the Q3 2026 target passed without one. If your environment runs federal or federal-adjacent compliance (FedRAMP, FISMA, CMMC), these overlays will become the substrate for AI-system control assessments.
 
 Action: track NIST publications. When overlay drafts publish, map them through [UC-28 (Detection Coverage Mapping for Compliance)](../use-cases/posture-assessment/28-compliance-detection-mapping.md) into your existing 800-53 coverage.
 
@@ -193,6 +196,21 @@ For detection engineering specifically, AICM controls map cleanly to:
 - Pipeline integrity → covers ingest pipelines, applies to [UC-27](../use-cases/rule-content-engineering/27-log-source-onboarding.md)
 
 If your organization is in CSA STAR scope or pursuing STAR for AI, AICM mapping is now table-stakes evidence.
+
+---
+
+## Guidance That Arrived in 2026 (May to September)
+
+None of these are binding on a detection team by itself, but each is the kind of document an audit or a regulator will cite:
+
+| Item | Date | What it asks | Where it lands here |
+|---|---|---|---|
+| CISA and partners, "Careful Adoption of Agentic AI Services" | 2026-05-01 | Design, deploy, and operate agentic AI safely; align agentic risk with existing frameworks | UC-25, UC-34 (MCP client governance), the Failure Mode Register |
+| US Executive Order on AI innovation and security | 2026-06-02 | AI Cybersecurity Clearinghouse for AI-assisted vulnerability scanning and patch coordination; CISA to expand AI-enabled defensive tooling | Reading list; relevant if you integrate AI-assisted vulnerability triage |
+| Five Eyes joint statement | 2026-06-22 | AI compresses the offense and defense timeline to "months, not years"; deploy AI for earlier detection and faster response | Executive framing for the program (UC-10, UC-22) |
+| EU DORA supervisors (EBA, ESMA, EIOPA) frontier AI statement | 2026-07-31 | Inventory AI assets; continuous vulnerability detection; explicitly strengthen SOCs and red teams with AI tools; extend third-party terms to AI vendors | Financial entities under DORA: the artifact set above is the evidence; UC-28 for the control mapping |
+| OWASP Agent Control Standard v0.1 (preview) | 2026-09-01 | Runtime governance for agents with middleware hooks, declarative policy, and an Agent Bill of Materials | UC-25 telemetry; UC-31 provenance; the AIBOM note below |
+| OWASP Top 10 for LLM Applications 2026 | 2026-08-03 | Reordered on incident evidence; Excessive Agency rose to third | Failure Mode Register categories |
 
 ---
 
@@ -229,7 +247,7 @@ This is real work but it is bounded. A team running 8 use cases in production ca
 
 - **Model card and system card publication** — relevant if you build foundation models; not for SOC use cases consuming them
 - **Algorithmic impact assessment** — relevant in some public-sector regimes (e.g., Canada's Directive on Automated Decision-Making for federal departments); covered by the Use Case Charter pattern with minor extensions
-- **AI Bill of Materials (AIBOM)** — emerging concept; track but no concrete recommendation yet for SOC use cases
+- **AI Bill of Materials (AIBOM)** — emerging concept; OWASP's Agent Control Standard preview (Sep 2026) defines an Agent Bill of Materials, and NSA's March 2026 supply-chain guidance calls for an AI SBOM; track, and reuse UC-31's provenance record as the SOC-side equivalent, but no separate artifact is recommended yet
 - **Watermarking/provenance** — relevant for content-generation use cases; not for triage/posture/correlation
 
 If your governance team asks for one of these by name, route to the broader enterprise AI governance program rather than building it inside DE.
