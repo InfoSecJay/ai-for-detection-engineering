@@ -107,6 +107,7 @@ Alert + enrichment context + investigation guide
   - `get_host_alerts(host: str, time_range: str) → alerts[]` — Get all alerts for a host
   - `get_authentication_logs(user: str, time_range: str) → auth_events[]` — Query auth logs
   - `get_network_connections(host: str, time_range: str) → connections[]` — Query network logs
+  - `get_entity_context(canonical_user_id: str, rule_uuid: str) -> entity_profile` -- Precomputed risk, disposition-aware alert history, and behavior baseline for the entity (see [UC-32](32-entity-behavior-profile.md)). Call once, first; the agent must not re-derive these aggregations with ad hoc SIEM queries.
 
 - **System prompt.** Defines the agent's role, available tools, investigation methodology, output format, and constraints. The system prompt is substantial (2,000-4,000 tokens) and includes:
   - The agent's role as a SOC analyst conducting investigations
@@ -371,6 +372,8 @@ Build-vs-buy: vendor-native is the right call for single-platform environments a
 - [UC-20: Analyst Workflow Optimization](../strategic/20-analyst-workflow-optimization.md) — Agent investigation logs provide rich data for analyzing investigation patterns and optimizing workflows.
 - [UC-22: Detection Program Health Reporting](../strategic/22-detection-program-health-reporting.md) — Agent investigation outcomes (TP/FP conclusions, investigation duration, escalation rates) feed into program health metrics.
 - [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — UC-14 IS one of the AI agents UC-25 detects on. Apply the same governance and telemetry to UC-14's own activity.
+- [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md) -- The agent's first tool call; replaces the per-investigation baseline queries that otherwise consume most of its step budget.
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](../rule-content-engineering/34-corpus-grounded-detection-engineering.md) -- The same MCP tool-layer discipline (allow-lists, read-only tokens, protocol pinning) applies to the investigation tool set described here.
 - [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md) — Required reading for UC-14 specifically.
 - [Validation Harness](../../concepts/validation-harness.md) — Agentic eval methodology (golden investigations).
 

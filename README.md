@@ -169,6 +169,7 @@ Working artifacts for selected use cases — production-shaped prompts, golden e
 - [UC-15: Investigation Guide Generation](examples/uc-15-investigation-guides/) — recommended starting use case
 - [UC-01: Detection Performance Analytics](examples/uc-01-detection-performance/) — two-pass batch analysis with prompt caching
 - [UC-11: LLM Triage Verdicts](examples/uc-11-triage-verdicts/) — highest-stakes example with adversarial test gates and calibration measurement
+- [UC-32: Entity Behavior Profile](examples/uc-32-entity-context/) -- tool contract, ES|QL queries, prompt addendum, and a golden set that gates on the model honoring stale-profile flags
 
 The remaining use cases follow the same template — add as you build them.
 

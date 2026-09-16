@@ -18,16 +18,18 @@ examples/
 │   └── README.md
 ├── uc-01-detection-performance/ ← portfolio narrative generation
 ├── uc-11-triage-verdicts/       ← LLM triage verdict (highest-stakes)
-└── uc-15-investigation-guides/  ← investigation guide generation
+├── uc-15-investigation-guides/  ← investigation guide generation
+└── uc-32-entity-context/        <- entity behavior profile: tool contract, ES|QL queries, prompt addendum, flag-honoring golden set
 ```
 
-Three use cases are exemplified now. They were chosen deliberately:
+Four use cases are exemplified now. They were chosen deliberately:
 
 - **UC-15** is the simplest end-to-end example — bounded scope, low risk, easy to validate. Recommended starting point if you've never built an AI use case for DE.
 - **UC-01** is the workhorse — moderate complexity, batches well, demonstrates prompt caching. Most teams ship this first in production.
 - **UC-11** is the highest-stakes — calibration matters, hallucination matters, adversarial input matters. Demonstrates schema-constrained outputs and the cite-and-verify pattern.
+- **UC-32** is the deterministic-first example -- the AI part is a prompt addendum; the work is the tool contract and the three queries behind it. Demonstrates that a profile must carry its own reliability flags and that the eval must gate on the model honoring them.
 
-The remaining 20 use cases follow the same pattern. Add them as you build them — the [TEMPLATE/](TEMPLATE/) directory is the starting point.
+The remaining use cases follow the same pattern. Add them as you build them — the [TEMPLATE/](TEMPLATE/) directory is the starting point.
 
 ---
 

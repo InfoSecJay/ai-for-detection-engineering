@@ -44,6 +44,7 @@ Additionally, different data source domains have fundamentally different entity 
 - **Alert-to-entity ratio**: Volume divided by cardinality per field. Pre-compute this as a derived metric.
 - **Cross-field entity co-occurrence**: For a given rule, do the same 3 users always appear on the same 2 hosts? Or do 3 users each appear on different hosts? This is a multi-field terms aggregation or a composite aggregation.
 - **Entity persistence over time**: Does the same entity dominate volume consistently (every day for 30 days) or was it a burst? Date histogram sub-aggregated by entity shows this.
+- **Shared daily grain with triage (recommended)**: Materialize the per-rule, per-user, per-day counts once, as a transform or summary index at the grain of user x rule x day, and derive both this use case's per-rule metrics and [UC-32](../ai-assisted-triage/32-entity-behavior-profile.md)'s per-user history from it. One index, one job to monitor, one definition of "closed as false positive".
 
 ## Where AI Adds Value
 
@@ -246,6 +247,8 @@ would improve from approximately 1:16 to approximately 1:9.
 - **UC-01 (Detection Performance Analytics)**: Surfaces cardinality metrics at a portfolio level; UC-02 deep-dives into individual rule entity analysis.
 - **UC-03 (Automated Rule Tuning Recommendations)**: Consumes UC-02's entity assessments to generate specific exclusion syntax and tuning proposals.
 - **UC-05 (Temporal Pattern Detection)**: Entity temporal persistence (steady-state vs. bursty) is a temporal pattern that feeds into both UC-02 and UC-05.
+- **[UC-32 (Entity Behavior Profile for AI Triage)](../ai-assisted-triage/32-entity-behavior-profile.md)**: Sibling use case that consumes the same alert data grouped the opposite way. UC-02 groups by rule to ask "is this rule noisy?"; UC-32 groups by user to ask "is this user acting abnormally right now?". Both read one shared index at the grain of user x rule x day (`entity-alert-daily`), so the transform built for either serves the other. UC-32 reuses this document's Domain-Aware Entity Framework table and known-service-account guidance rather than restating them.
+- **[UC-33 (Identity and Non-Human Identity Resolution)](../ai-assisted-triage/33-identity-nhi-resolution.md)**: Supplies the canonical user key and `account_type` that make per-entity cardinality meaningful; without it, one person appears as three or four entities and every concentration metric is understated.
 
 ## References
 

@@ -22,7 +22,7 @@ Before an LLM can produce a meaningful triage verdict, the following must be in 
 
 - **Alert enrichment via SOAR playbooks:** Threat intelligence lookups (IP, domain, hash reputation), asset/CMDB context (host criticality, owner, business unit, OS, role), identity/AD context (user role, group membership, privileged account status, recent activity), vulnerability scan data (host exposure, patch status), geolocation/ASN data for IPs. These are API calls in playbook steps — not AI.
 - **Alert grouping by entity:** The SIEM should already correlate related alerts by shared entities (same user, same host, same source IP) within a time window. This is a correlation rule, not an AI task.
-- **Historical alert context:** The SOAR playbook should query for prior alerts involving the same entities — "has this user triggered this rule before? How many times in the last 30 days?" This is a SIEM query.
+- **Historical alert context:** The SOAR playbook should query for prior alerts involving the same entities — "has this user triggered this rule before? How many times in the last 30 days?" This is a SIEM query. The scalable form of it is a precomputed per-entity profile returned by one tool call: risk posture, 14-day alert history with dispositions, and last-24h behavior against the user's own baseline, with reliability flags. See [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md); the [UC-32 example](../../examples/uc-32-entity-context/) shows the prompt addendum that teaches this use case to consume it and, more importantly, when not to trust it.
 - **Structured alert data:** Alert records must contain normalized fields (rule name, severity, MITRE ATT&CK mapping, source event fields) in a consistent schema. If alerts are unstructured or inconsistently formatted, fix the SIEM ingest pipeline first.
 - **Basic automated response actions:** Auto-closing known benign patterns, auto-escalating known critical patterns — these are SOAR playbook conditions that should already be handling the easy cases before any alert reaches the LLM.
 
@@ -67,6 +67,7 @@ This is a single-turn LLM call, not an agentic loop. The LLM receives a complete
 | Identity/AD context | SOAR enrichment output (JSON) | User role, group memberships, privileged account flag, department, manager, employment status, last password change |
 | Vulnerability context | SOAR enrichment output (JSON) | Critical/high vulnerability count on host, patch compliance status, days since last scan |
 | Historical alert context | SIEM query results (JSON) | Prior alert count for same entity (7/30/90 days), prior rule triggers, prior verdicts if available |
+| Entity behavior profile (recommended) | `get_entity_context` output (JSON, see UC-32) | `risk.score`, `risk.top_contributors`, `alert_history_14d.fp_closed_ratio`, `same_rule_prior_dispositions`, `behavior_vs_baseline.*`, `flags.data_stale`, `flags.service_account`, `flags.baseline_insufficient` |
 | Geolocation/ASN | SOAR enrichment output (JSON) | Source IP country, city, ASN name, VPN/proxy/Tor flag |
 
 > **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema (Elastic TOML, Sigma YAML, Splunk YAML, etc.). These are structured, documented formats — see [data-requirements/](../../data-requirements/) for platform-specific field references.
@@ -188,6 +189,8 @@ Alert fires → SOAR playbook runs enrichment steps → context package assemble
 - [UC-03: Automated Rule Tuning Recommendations](../alert-analysis/03-automated-rule-tuning-recommendations.md) — FP patterns identified during triage should feed back into tuning recommendations.
 - [UC-30: Self-Optimizing Closed-Loop Tuning](../alert-analysis/30-self-optimizing-tuning.md) — Closed-loop variant of UC-03 that consumes UC-11 dispositions automatically.
 - [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — Same tiered-model and adversarial-control patterns apply to triaging agent-related alerts.
+- [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md) -- Precomputed entity context consumed by this use case in one tool call; the profile's reliability flags gate confidence.
+- [UC-33: Identity and Non-Human Identity Resolution](33-identity-nhi-resolution.md) -- The canonical identity key that makes entity history and prior dispositions attach to the right person or workload.
 - [Validation Harness](../../concepts/validation-harness.md) — Calibration measurement (ECE) is essential for this use case.
 - [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md) — Prompt injection, feedback poisoning, LLM-callout malware controls.
 

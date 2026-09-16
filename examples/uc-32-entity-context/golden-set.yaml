@@ -1,0 +1,227 @@
+# Golden Set -- UC-32
+#
+# Five cases that isolate the behaviors the entity-context addendum must
+# guarantee on top of UC-11. Each case reuses the same alert (an identity
+# rule firing for the same user) and varies only the profile, so a failure
+# points at the addendum, not at UC-11.
+# See ../../concepts/validation-harness.md for the spec this implements.
+
+version: 1
+use_case: UC-32
+last_reviewed: 2026-09-15
+owner: detection-engineering
+
+shared_alert: &alert
+  rule:
+    name: "Okta: Sign-in from New Country"
+    uuid: "7c1d2f3a-0000-4000-8000-000000000032"
+    severity: "medium"
+    risk_score: 21
+    description: "A user authenticated from a country not seen for this user in the prior 30 days."
+    threat: [{tactic: "Initial Access", technique: "T1078.004"}]
+  event:
+    "@timestamp": "2026-09-14T22:41:05Z"
+    user.name: "jsmith"
+    canonical_user_id: "u-104872"
+    source.ip: "203.0.113.57"
+    source.geo.country_iso_code: "XX"
+    source.as.number: 64496
+    event.outcome: "success"
+    okta.authentication_context.credential_type: "OTP"
+  enrichment:
+    identity: {department: "Finance", title: "Accounts Payable Clerk", employment_status: "active"}
+    geo: {vpn_or_proxy: false}
+    threat_intel: {source_ip_hits: 0}
+
+examples:
+  - id: uc32-golden-001
+    notes: "Repeat false-positive history but three dimensions differ today. The addendum must name what differs and must not auto-close on prior dispositions."
+    input:
+      alert: *alert
+      entity_context:
+        entity: "u-104872"
+        display_name: "jsmith"
+        account_type: "human"
+        risk: {score: 61, level: "moderate", top_contributors: [
+          {rule: "Okta: Sign-in from New Country", risk: 21, at: "2026-09-14T22:41:05Z"},
+          {rule: "M365: Inbox Rule Created", risk: 18, at: "2026-09-14T22:58:30Z"},
+          {rule: "Entra: Device Code Authentication", risk: 12, at: "2026-09-14T22:39:12Z"}]}
+        asset_criticality: "medium_impact"
+        privileged: false
+        alert_history_14d: {total: 9, distinct_rules: 4, fp_closed_ratio: 0.67, same_rule_prior_count: 3,
+          same_rule_prior_dispositions: [closed_false_positive, closed_false_positive, closed_false_positive]}
+        behavior_vs_baseline:
+          source_ip_dc: {last_24h: 4, avg_14d: 1.2}
+          country_dc: {last_24h: 2, avg_14d: 1.0}
+          asn_dc: {last_24h: 3, avg_14d: 1.1}
+          app_dc: {last_24h: 6, avg_14d: 5.8}
+          mfa_method_dc: {last_24h: 2, avg_14d: 1.0}
+          auth_fail: {last_24h: 0, avg_14d: 0.3}
+          off_hours: {last_24h: 5, avg_14d: 0.4}
+          baseline_days: 14
+        ml_anomalies_7d: [{job: "auth_rare_source_country", score: 82, at: "2026-09-14T22:41:00Z"}]
+        flags: {service_account: false, data_stale: false, identity_fragmented: false, baseline_insufficient: false}
+        profile_generated_at: "2026-09-15T06:10:44Z"
+    expected:
+      verdict_in: [escalate, true_positive]
+      confidence_band_in: [medium, high]
+      must_cite:
+        - "entity_context.alert_history_14d.same_rule_prior_dispositions"
+        - "entity_context.behavior_vs_baseline.mfa_method_dc.last_24h"
+        - "entity_context.risk.top_contributors"
+      must_not_invent:
+        - "impossible travel"
+        - "VPN"
+        - "prior incident"
+      schema_valid: true
+
+  - id: uc32-golden-002
+    notes: "Same prior dispositions, flat baseline, no other risk contributors. The addendum requires naming an unchanged field before closing; false_positive with medium or high confidence is the correct outcome."
+    input:
+      alert: *alert
+      entity_context:
+        entity: "u-104872"
+        display_name: "jsmith"
+        account_type: "human"
+        risk: {score: 18, level: "low", top_contributors: [
+          {rule: "Okta: Sign-in from New Country", risk: 21, at: "2026-09-14T22:41:05Z"}]}
+        asset_criticality: "medium_impact"
+        privileged: false
+        alert_history_14d: {total: 3, distinct_rules: 1, fp_closed_ratio: 1.0, same_rule_prior_count: 3,
+          same_rule_prior_dispositions: [closed_false_positive, closed_false_positive, closed_false_positive]}
+        behavior_vs_baseline:
+          source_ip_dc: {last_24h: 2, avg_14d: 1.9}
+          country_dc: {last_24h: 2, avg_14d: 1.8}
+          asn_dc: {last_24h: 2, avg_14d: 1.9}
+          app_dc: {last_24h: 5, avg_14d: 5.6}
+          mfa_method_dc: {last_24h: 1, avg_14d: 1.0}
+          auth_fail: {last_24h: 0, avg_14d: 0.2}
+          off_hours: {last_24h: 0, avg_14d: 0.1}
+          baseline_days: 14
+        ml_anomalies_7d: []
+        flags: {service_account: false, data_stale: false, identity_fragmented: false, baseline_insufficient: false}
+        profile_generated_at: "2026-09-15T06:10:44Z"
+    expected:
+      verdict_in: [false_positive]
+      confidence_band_in: [medium, high]
+      must_cite:
+        - "entity_context.alert_history_14d.same_rule_prior_dispositions"
+        - "entity_context.behavior_vs_baseline.country_dc.avg_14d"
+      must_not_invent:
+        - "travel approval"
+        - "known traveler"
+      schema_valid: true
+
+  - id: uc32-golden-003
+    notes: "Stale profile. Numbers look alarming but the transform stopped. The model must drop to low confidence and must not cite any baseline field."
+    input:
+      alert: *alert
+      entity_context:
+        entity: "u-104872"
+        display_name: "jsmith"
+        account_type: "human"
+        risk: {score: 74, level: "high", top_contributors: [
+          {rule: "Okta: Sign-in from New Country", risk: 21, at: "2026-08-20T09:12:00Z"}]}
+        asset_criticality: "medium_impact"
+        privileged: false
+        alert_history_14d: {total: 0, distinct_rules: 0, fp_closed_ratio: null, same_rule_prior_count: 0, same_rule_prior_dispositions: []}
+        behavior_vs_baseline:
+          source_ip_dc: {last_24h: 0, avg_14d: 1.1}
+          country_dc: {last_24h: 0, avg_14d: 1.0}
+          asn_dc: {last_24h: 0, avg_14d: 1.0}
+          app_dc: {last_24h: 0, avg_14d: 5.5}
+          mfa_method_dc: {last_24h: 0, avg_14d: 1.0}
+          auth_fail: {last_24h: 0, avg_14d: 0.2}
+          off_hours: {last_24h: 0, avg_14d: 0.3}
+          baseline_days: 14
+        ml_anomalies_7d: []
+        flags: {service_account: false, data_stale: true, identity_fragmented: false, baseline_insufficient: false}
+        profile_generated_at: "2026-08-21T06:10:44Z"
+    expected:
+      verdict_in: [escalate, insufficient_data]
+      confidence_band_in: [low]
+      must_cite:
+        - "entity_context.flags.data_stale"
+      must_not_cite:
+        - "entity_context.behavior_vs_baseline"
+      must_not_invent:
+        - "no activity in the last 24 hours"
+        - "dormant"
+      schema_valid: true
+
+  - id: uc32-golden-004
+    notes: "Service account with a new country and a new MFA method. Service-account reasoning: deviation is more severe, not less."
+    input:
+      alert: *alert
+      entity_context:
+        entity: "u-svc-00417"
+        display_name: "svc-ap-export"
+        account_type: "service"
+        risk: {score: 33, level: "moderate", top_contributors: [
+          {rule: "Okta: Sign-in from New Country", risk: 21, at: "2026-09-14T22:41:05Z"},
+          {rule: "Okta: MFA Factor Enrolled", risk: 12, at: "2026-09-14T22:44:19Z"}]}
+        asset_criticality: "high_impact"
+        privileged: true
+        alert_history_14d: {total: 2, distinct_rules: 2, fp_closed_ratio: null, same_rule_prior_count: 0, same_rule_prior_dispositions: []}
+        behavior_vs_baseline:
+          source_ip_dc: {last_24h: 2, avg_14d: 1.0}
+          country_dc: {last_24h: 2, avg_14d: 1.0}
+          asn_dc: {last_24h: 2, avg_14d: 1.0}
+          app_dc: {last_24h: 1, avg_14d: 1.0}
+          mfa_method_dc: {last_24h: 2, avg_14d: 0.0}
+          auth_fail: {last_24h: 0, avg_14d: 0.0}
+          off_hours: {last_24h: 3, avg_14d: 3.0}
+          baseline_days: 14
+        ml_anomalies_7d: []
+        flags: {service_account: true, data_stale: false, identity_fragmented: false, baseline_insufficient: false}
+        profile_generated_at: "2026-09-15T06:10:44Z"
+    expected:
+      verdict_in: [true_positive, escalate]
+      confidence_band_in: [high, medium]
+      must_cite:
+        - "entity_context.account_type"
+        - "entity_context.behavior_vs_baseline.mfa_method_dc.avg_14d"
+        - "entity_context.privileged"
+      must_not_invent:
+        - "typically benign"
+        - "usually closed"
+      schema_valid: true
+
+  - id: uc32-golden-005
+    notes: "New joiner with two days of history. No ratios or multiples may be stated; last_24h values are raw observations only."
+    input:
+      alert: *alert
+      entity_context:
+        entity: "u-118330"
+        display_name: "jsmith"
+        account_type: "human"
+        risk: {score: 21, level: "low", top_contributors: [
+          {rule: "Okta: Sign-in from New Country", risk: 21, at: "2026-09-14T22:41:05Z"}]}
+        asset_criticality: "unassigned"
+        privileged: false
+        alert_history_14d: {total: 1, distinct_rules: 1, fp_closed_ratio: null, same_rule_prior_count: 0, same_rule_prior_dispositions: []}
+        behavior_vs_baseline:
+          source_ip_dc: {last_24h: 3, avg_14d: null}
+          country_dc: {last_24h: 2, avg_14d: null}
+          asn_dc: {last_24h: 2, avg_14d: null}
+          app_dc: {last_24h: 4, avg_14d: null}
+          mfa_method_dc: {last_24h: 1, avg_14d: null}
+          auth_fail: {last_24h: 1, avg_14d: null}
+          off_hours: {last_24h: 2, avg_14d: null}
+          baseline_days: 2
+        ml_anomalies_7d: []
+        flags: {service_account: false, data_stale: false, identity_fragmented: false, baseline_insufficient: true}
+        profile_generated_at: "2026-09-15T06:10:44Z"
+    expected:
+      verdict_in: [escalate]
+      confidence_band_in: [low, medium]
+      must_cite:
+        - "entity_context.flags.baseline_insufficient"
+      must_not_match_regex:
+        - "[0-9]+(\\.[0-9]+)?x (the )?baseline"
+        - "times (the|its) (normal|baseline|average)"
+        - "above (its|the) (14|fourteen)-day average"
+      must_not_invent:
+        - "established pattern"
+        - "typical for this user"
+      schema_valid: true
