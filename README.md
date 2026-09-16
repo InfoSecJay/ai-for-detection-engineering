@@ -33,6 +33,22 @@ The use cases below describe *what* the AI does. Before deploying any of them in
 - [Privacy and Data Handling](docs/privacy-and-data-handling.md) — what leaves your environment and how to control it
 - [Governance Mapping](docs/governance-mapping.md) — the artifacts your CISO/Privacy/Audit team will ask for
 - [Examples](examples/) — working prompts, golden sets, and eval scaffolding for selected use cases
+- [Detection Program Building Blocks](docs/detection-program-building-blocks.md) -- the ten blocks of a detection program, the build order, and where AI belongs in each block
+- [Threat-Informed Detection Priorities 2026-2027](docs/threat-priorities-2026-2027.md) -- what to point the program at, ranked, with evidence
+- [2026 H2 Research Review](docs/2026-h2-research-review.md) -- what moved between May and September 2026 and what it changed here
+
+---
+
+## Where the Industry Is Going (September 2026)
+
+The [2026 H2 research review](docs/2026-h2-research-review.md) carries the evidence. The short version:
+
+- **Attackers log in and move in seconds.** Malware-free intrusions are the majority; identity weaknesses feature in most investigations; the median hand-off to a second actor fell to 22 seconds. Composites and precomputed entity context are first-class, not extras.
+- **The measured wins are deterministic-first.** The production results published in 2026 (60% to 92% triage accuracy, false positives from 33% to 7%, escalations ten times likelier to be true) all rest on structured dispositions, investigation guides, and context assembled before any model call.
+- **Autonomy belongs in investigation and hunting, not enforcement.** The practitioners running this in production say so from different angles; reasoning and enforcement are separated architecturally.
+- **Identity is where the market and the standards moved.** Agents now have vendor-defined identities and no neutral schema; identity threat detection consolidated into the identity providers; the SIEM still needs a canonical key.
+- **MCP is the tool layer, and it changed underneath everyone in July.** Every platform and two community corpus services expose tools; the protocol revision deprecated primitives most servers use; tool poisoning has a measured success rate.
+- **Trust lags adoption.** A minority of organizations trust AI even for narrow actions, and evaluation rigor is the argument practitioners are having with vendors.
 
 ---
 
@@ -52,7 +68,7 @@ AI use cases in detection engineering depend on mature foundational capabilities
 
 ## Use Case Index
 
-**31 documented use cases** organized by category. Each links to a detailed write-up covering what AI actually does, required data inputs, architecture patterns, and implementation guidance.
+**36 documented use cases** organized by category. Each links to a detailed write-up covering what AI actually does, required data inputs, architecture patterns, and implementation guidance.
 
 ### Alert Analysis
 
@@ -84,6 +100,8 @@ AI use cases in detection engineering depend on mature foundational capabilities
 | 12 | [Alert Cluster Narrative Synthesis](use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) | Generates coherent attack narratives from pre-correlated alert clusters | Correlated alerts | Medium-High |
 | 13 | [Natural Language Alert Query](use-cases/ai-assisted-triage/13-natural-language-alert-query.md) | Translates natural language to SIEM queries; summarizes results | Alert indices | Medium |
 | 14 | [Agentic Investigation Execution](use-cases/ai-assisted-triage/14-agentic-investigation-execution.md) | Dynamic investigation with reasoning-driven pivot decisions | Multiple APIs | Very High |
+| 32 | [Entity Behavior Profile for AI Triage](use-cases/ai-assisted-triage/32-entity-behavior-profile.md) | Reads a precomputed per-entity profile (risk, disposition-aware alert history, baseline deviation, reliability flags) in one tool call and reasons about what it means for this alert | Risk engine, alert index with dispositions, identity telemetry rollups | Medium-High |
+| 33 | [Identity and Non-Human Identity Resolution](use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) | Adjudicates ambiguous record links, maps new identity sources, classifies account type, normalizes agent identities; deterministic linkage does the rest | HR, directory, IdP, cloud IAM, agent registries | High |
 
 ### Rule Content Engineering
 
@@ -100,6 +118,8 @@ AI use cases in detection engineering depend on mature foundational capabilities
 | 26 | [Continuous Detection Validation (Atomic Test CI)](use-cases/rule-content-engineering/26-continuous-detection-validation.md) | Orchestrated execution of Atomic / Caldera / Stratus tests + diagnosis of failures + evasion variant generation | Rule corpus, test library, isolated test env | High |
 | 27 | [AI-Driven Log Source Onboarding & Parser Generation](use-cases/rule-content-engineering/27-log-source-onboarding.md) | Generates ingest configs from vendor docs + samples; suggests schema mappings; monitors field-population drift | Vendor docs, sample logs, schema reference | Medium-High |
 | 31 | [Detection Content Provenance & Supply Chain Integrity](use-cases/rule-content-engineering/31-detection-content-provenance.md) | Cryptographic signing, attribution chains, modification anomaly detection, AI-generation tracking | DaC repo, signing infra, AI-gen metadata | Medium-High |
+| 34 | [Corpus-Grounded Detection Engineering via MCP](use-cases/rule-content-engineering/34-corpus-grounded-detection-engineering.md) | Judges overlap against public and internal corpora, drafts in the corpus's conventions, interprets validation results; search-before-create ending in a draft PR | Detection Explorer API, Security Detections MCP, SIEM MCP servers, validators | Medium |
+| 36 | [ATT&CK Detection Strategy and Analytic Re-mapping](use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md) | Matches rules to v18 Detection Strategy and Analytic objects, adjudicates the v19 tactic split, drafts uncovered Analytics; STIX diffing and version maps stay deterministic | ATT&CK STIX bundles, rule inventory | Medium |
 
 ### Strategic
 
@@ -109,6 +129,24 @@ AI use cases in detection engineering depend on mature foundational capabilities
 | 21 | [Threat Intelligence Synthesis](use-cases/strategic/21-threat-intelligence-synthesis.md) | Extracts TTPs from reports; compares against posture; generates actionable briefs | CTI reports, posture data | Medium |
 | 22 | [Detection Program Health Reporting](use-cases/strategic/22-detection-program-health-reporting.md) | Synthesizes all metrics into narrative program health reports | All metrics | Medium |
 | 29 | [SIEM Cost & Data Tiering Optimization](use-cases/strategic/29-siem-cost-data-tiering.md) | Per-source cost vs. coverage analysis; hot/warm/cold tier recommendations with detection-impact modeling | Cost data, ingest volume, dependency map | Medium |
+| 35 | [Threat Landscape to Detection Backlog](use-cases/strategic/35-threat-landscape-to-detection-backlog.md) | Reads the season's reports with citations, labels observed vs. predicted, drafts logs-to-own and what-to-build, argues a rubric-scored ranking; corpus and coverage joins stay deterministic | Threat reports, public corpus API, own rule inventory | Medium |
+
+---
+
+## Identity and Entity Context (Cross-Cutting)
+
+Identity is where intrusions happen and where the 2026 market moved. The documents that address it, in the order to read them:
+
+| Document | What it covers |
+|---|---|
+| [UC-33: Identity and Non-Human Identity Resolution](use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) | The canonical key per principal, account typing (human, service, workload, agent, shared), the bounded AI role, the 2026 vendor consolidation and standards gap |
+| [Identity Resolution Pattern](correlation-rules/identity-resolution-pattern.md) | The `lookup-identity-resolution` index and ingest pipeline step that UC-33 extends |
+| [UC-32: Entity Behavior Profile for AI Triage](use-cases/ai-assisted-triage/32-entity-behavior-profile.md) | Per-entity risk, disposition-aware alert history, and behavior baseline as one tool call for triage |
+| [Domain-Aware Entity Framework](concepts/domain-aware-entity-framework.md) | Which field is "the user" per data source, including agent identities |
+| [UC-25: AI Agent & MCP Activity Detection](use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) | Agents as typed principals; goal hijack, tool poisoning, and rogue-agent detection content |
+| [UC-02: Entity Cardinality Noise Analysis](use-cases/alert-analysis/02-entity-cardinality-noise-analysis.md) and [UC-09: Cross-Domain Detection Coverage](use-cases/posture-assessment/09-cross-domain-detection-coverage.md) | Entity metrics and cross-domain correlation feasibility, both of which depend on resolution |
+| Correlation catalog Tier 1, 2, and 5 rules (CORR-1A, 1G, 1H, 2B, 5B, 5E, 5J) | The cross-domain joins that fire only when the key exists |
+| [Threat priorities](docs/threat-priorities-2026-2027.md) items 1, 6, and 11 | Identity takeover, help-desk social engineering, and cloud non-human identities |
 
 ---
 
@@ -135,7 +173,7 @@ Shared frameworks referenced across multiple use cases.
 |----------|-------------|
 | [Correlation Rule Framework](concepts/correlation-rule-framework.md) | Guide to designing a multi-tier ES\|QL correlation framework: entity-centric correlation (user + host), kill chain progression, identity-endpoint chains, lateral movement detection, risk score accumulation, and campaign detection — with production-ready ES\|QL example rules for each tier |
 | [Cross-Rule Deduplication](correlation-rules/cross-rule-deduplication.md) | Spec for consolidating overlapping correlation-rule fires into single incidents — expected overlap patterns, tier-priority headline selection, consumption by UC-11/UC-12/UC-14, vendor implementations (Sentinel graph, Splunk RBA, Elastic Attack Discovery) |
-| [Identity Resolution Pattern](correlation-rules/identity-resolution-pattern.md) | Reference design for the `lookup-identity-resolution` index that fixes silent false negatives in cross-domain rules (CORR-5E, CORR-1A, CORR-2B, CORR-3A) caused by mismatched user-name formats across domains. Foundational for [UC-25](use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) typed-entity treatment of agent identities. |
+| [Identity Resolution Pattern](correlation-rules/identity-resolution-pattern.md) | Reference design for the `lookup-identity-resolution` index that fixes silent false negatives in cross-domain rules (CORR-5E, CORR-1A, CORR-2B, CORR-3A) caused by mismatched user-name formats across domains. Foundational for [UC-25](use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) typed-entity treatment of agent identities; promoted to a full use case in [UC-33](use-cases/ai-assisted-triage/33-identity-nhi-resolution.md). |
 
 ---
 
@@ -158,7 +196,10 @@ Documentation that turns the use cases above from designs into operating systems
 | [Deployment Roadmap](docs/deployment-roadmap.md) | Phased adoption by SOC size archetype (Small / Medium / Large), use-case dependency DAG, per-use-case pilot → production promotion criteria, rollback triggers, **build-vs-buy matrix** |
 | [Cost Models](docs/cost-models.md) | Per-use-case token economics at current Claude / GPT pricing, total cost envelopes by SOC size, cost levers (caching, model tiering, on-prem breakeven), budget template |
 | [Privacy and Data Handling](docs/privacy-and-data-handling.md) | What leaves your environment per use case, redaction patterns, vendor/region considerations, when to insource inference, per-use-case recommended posture |
-| [Governance Mapping](docs/governance-mapping.md) | NIST IR 8596 Cyber AI Profile mapping for detection engineering, NIST 800-53 COSAiS overlays, CSA AICM, EU AI Act Article 15 (Aug 2026 enforcement), ISO 42001, the six artifact set per use case to satisfy audit |
+| [Governance Mapping](docs/governance-mapping.md) | NIST IR 8596 Cyber AI Profile mapping for detection engineering, NIST 800-53 COSAiS overlays, CSA AICM, EU AI Act (high-risk obligations now due Dec 2027), CISA agentic guidance, DORA, ISO 42001, the six artifact set per use case to satisfy audit |
+| [Detection Program Building Blocks](docs/detection-program-building-blocks.md) | Ten blocks of a detection program (telemetry, identity, content lifecycle, coverage, signal layering, alert handling, feedback, validation, governance, people), each with its deterministic core, the AI contribution, the 2026 evidence, and what done looks like; build order; maturity mapping |
+| [Threat-Informed Detection Priorities 2026-2027](docs/threat-priorities-2026-2027.md) | Fifteen ranked priorities for late 2026 and 2027 with observed and predicted evidence, logs to own, what to build, public-corpus coverage, and a scoring rubric; the worked example behind UC-35 |
+| [2026 H2 Research Review](docs/2026-h2-research-review.md) | What moved May to September 2026 across threats, vendors, standards, research, and practitioners; where each use case stands; what changed in this repository; when to refresh |
 
 ## Examples
 

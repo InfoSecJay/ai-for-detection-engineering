@@ -1,6 +1,6 @@
 # Use Case Index
 
-This directory contains **31 documented use cases** for applying AI and machine learning to detection engineering and SOC operations. Each use case is a detailed write-up covering what AI actually does, what the SIEM/SOAR should already handle, required data inputs, architecture patterns, and implementation guidance.
+This directory contains **36 documented use cases** for applying AI and machine learning to detection engineering and SOC operations. Each use case is a detailed write-up covering what AI actually does, what the SIEM/SOAR should already handle, required data inputs, architecture patterns, and implementation guidance.
 
 ## Categorization
 
@@ -29,7 +29,7 @@ If your SIEM is not parsing logs correctly, your SOAR is not enriching alerts, o
 
 ## Status Tracking
 
-All 31 use cases with current development status. Each use case follows the standard [TEMPLATE.md](TEMPLATE.md).
+All 36 use cases with current development status. Each use case follows the standard [TEMPLATE.md](TEMPLATE.md).
 
 ### Alert Analysis
 
@@ -61,6 +61,8 @@ All 31 use cases with current development status. Each use case follows the stan
 | 12 | [Alert Cluster Narrative Synthesis](ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) | AI-Assisted Triage | Generates coherent attack narratives from pre-correlated alert clusters; assesses malicious vs. benign behavior | Medium-High | Draft |
 | 13 | [Natural Language Alert Query](ai-assisted-triage/13-natural-language-alert-query.md) | AI-Assisted Triage | Translates natural language questions to SIEM queries (text-to-KQL/ESQL); summarizes results in plain language | Medium | Draft |
 | 14 | [Agentic Investigation Execution](ai-assisted-triage/14-agentic-investigation-execution.md) | AI-Assisted Triage | Executes dynamic investigations where next steps depend on findings; reasons about pivot decisions in real time | Very High | Draft |
+| 32 | [Entity Behavior Profile for AI Triage](ai-assisted-triage/32-entity-behavior-profile.md) | AI-Assisted Triage | Reads a precomputed per-entity profile (risk, disposition-aware alert history, baseline deviation, reliability flags) in one tool call; reasons about deviation in context and honors the profile's own staleness flags | Medium-High | Draft |
+| 33 | [Identity and Non-Human Identity Resolution](ai-assisted-triage/33-identity-nhi-resolution.md) | AI-Assisted Triage | Adjudicates the ambiguous band of probabilistic record linkage, maps new identity sources, classifies account type, normalizes AI-agent identities; never merges privileged accounts unassisted | High | Draft |
 
 ### Rule Content Engineering
 
@@ -77,6 +79,8 @@ All 31 use cases with current development status. Each use case follows the stan
 | 26 | [Continuous Detection Validation (Atomic Test CI)](rule-content-engineering/26-continuous-detection-validation.md) | Rule Content Engineering | AI-orchestrated execution of Atomic Red Team / Caldera / Stratus tests against rules with diagnosis of failure causes and evasion variant generation | High | Draft |
 | 27 | [AI-Driven Log Source Onboarding & Parser Generation](rule-content-engineering/27-log-source-onboarding.md) | Rule Content Engineering | Generates ingest pipeline configs from vendor docs and samples; suggests schema mappings; monitors field-population drift; identifies rogue data sources | Medium-High | Draft |
 | 31 | [Detection Content Provenance & Supply Chain Integrity](rule-content-engineering/31-detection-content-provenance.md) | Rule Content Engineering | Cryptographic signing, attribution chains, modification anomaly detection, AI-generation tracking, and audit-trail narration for the detection-content lifecycle | Medium-High | Draft |
+| 34 | [Corpus-Grounded Detection Engineering via MCP](rule-content-engineering/34-corpus-grounded-detection-engineering.md) | Rule Content Engineering | Overlap verdicts against public and internal corpora, drafting in corpus conventions, validation interpretation; search-before-create loop ending in a draft PR over MCP and REST tool layers | Medium | Draft |
+| 36 | [ATT&CK Detection Strategy and Analytic Re-mapping](rule-content-engineering/36-attack-detection-strategy-remapping.md) | Rule Content Engineering | Matches rules to Detection Strategy and Analytic objects, adjudicates the v19 tactic split, drafts uncovered Analytics; identifier validation and version maps stay deterministic | Medium | Draft |
 
 ### Strategic
 
@@ -86,6 +90,7 @@ All 31 use cases with current development status. Each use case follows the stan
 | 21 | [Threat Intelligence Synthesis](strategic/21-threat-intelligence-synthesis.md) | Strategic | Extracts TTPs from natural-language reports; maps to ATT&CK; compares against posture; generates actionable gap briefs with work orders | Medium | Draft |
 | 22 | [Detection Program Health Reporting](strategic/22-detection-program-health-reporting.md) | Strategic | Synthesizes all quantitative program metrics into narrative health reports for leadership with trend analysis and investment recommendations | Medium | Draft |
 | 29 | [SIEM Cost & Data Tiering Optimization](strategic/29-siem-cost-data-tiering.md) | Strategic | Analyzes per-source cost vs. detection coverage value; recommends hot/warm/cold tier placement with detection-impact modeling; field-level filtering opportunities | Medium | Draft |
+| 35 | [Threat Landscape to Detection Backlog](strategic/35-threat-landscape-to-detection-backlog.md) | Strategic | Reads the quarter's reports with citations, labels observed vs. predicted, drafts logs-to-own and what-to-build, argues a rubric-scored ranking and the quarterly diff; corpus and coverage joins deterministic | Medium | Draft |
 
 ---
 
