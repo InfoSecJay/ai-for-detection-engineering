@@ -49,7 +49,9 @@ wins on anything repo-specific.
 ## Verification before every commit
 
 - Relative links resolve (see CONTRIBUTING.md link check).
-- New or edited files are ASCII: `grep -nP "[^\x00-\x7F]" <file>` is empty.
+- New or edited files are ASCII. Check with:
+  `python -c "import sys,re;[print(i+1,l.rstrip()) for i,l in enumerate(open(sys.argv[1],encoding='utf-8')) if re.search(r'[^\x00-\x7F]',l)]" <file>`
+  (empty output means clean; `grep -P` is unreliable under Git Bash locales).
 - Confidentiality grep is empty: search `use-cases concepts docs README.md`
   for industry-vertical and country adjectives in example text.
 - README use-case count matches the number of `use-cases/*/[0-9]*.md` files.
