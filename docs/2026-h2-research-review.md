@@ -103,7 +103,7 @@ Cross-cutting: non-human and agent identity became the busiest acquisition categ
 - **New use cases:** UC-32, UC-33, UC-34, UC-35, UC-36. Catalog is 36.
 - **New guides:** [Detection Program Building Blocks](detection-program-building-blocks.md); [Threat-Informed Detection Priorities 2026-2027](threat-priorities-2026-2027.md).
 - **New example:** [UC-32 entity context](../examples/uc-32-entity-context/) with a tool contract, three ES|QL queries, a prompt addendum, a five-case golden set, and an eval runner with a hard flag-honoring gate.
-- **Updated use cases:** UC-02 (shared grain with UC-32), UC-06 (v19, UC-36), UC-07 (agile releases), UC-11 and UC-14 (entity context, production evidence, vendor status), UC-12, UC-13, UC-15, UC-19, UC-21, UC-24, UC-25, UC-26, UC-27, UC-28, UC-30, UC-31.
+- **Updated use cases:** UC-02 (shared grain with UC-32), UC-06 (v19, UC-36), UC-07 (agile releases), UC-11 and UC-14 (entity context, production evidence, vendor status), UC-12, UC-13, UC-15, UC-17, UC-19, UC-21, UC-24, UC-25, UC-26, UC-28, UC-30, UC-31; UC-27 received a link-path fix only.
 - **Updated concepts:** agentic SOC architecture, adversarial AI considerations, validation harness, where AI fails, alert correlation patterns, domain-aware entity framework, where AI fits.
 - **Updated operations docs:** deployment roadmap (dependency graph and build-versus-buy for the new use cases), cost models (current pricing), governance mapping (EU delay, COSAiS status, CISA, DORA, OWASP ACS).
 - **Updated references:** reading list, vendor landscape, tools and projects.
