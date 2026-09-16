@@ -16,7 +16,7 @@ The 2026 regulatory environment makes this gap actionable in three ways:
 
 1. **NIST IR 8596 Cyber AI Profile** (preliminary draft Dec 2025 / Jan 2026) — explicit "Defend" focus area calling out AI-enabled detection engineering as a controllable domain
 2. **NIST 800-53 COSAiS overlays** (annotated outline Jan 8, 2026; first overlay drafts due Q3 2026) — explicit AI-system control overlays mapped to existing 800-53 controls
-3. **EU AI Act Article 15 enforcement Aug 2, 2026** — mandatory cybersecurity controls and logging for high-risk AI systems, with penalties up to €15M or 3% of global turnover
+3. **EU AI Act high-risk obligations, now due Dec 2, 2027** -- the June 2026 Digital Omnibus agreement delayed Annex III obligations (Article 15 cybersecurity controls, Article 12 logging) from Aug 2, 2026; penalties up to €15M or 3% of global turnover are unchanged; Article 50 transparency duties were not delayed
 
 Plus longstanding regimes that increasingly require evidence not just of policy but of *operational detection*:
 
@@ -153,7 +153,7 @@ Top 10 detection work items by cross-regime impact:
    Satisfies: EU AI Act Article 15(1); NIST IR 8596 D-2; CSA AICM AGT-01, AGT-02; ISO 27001:2026 update (when ratified)
    Frameworks satisfied: 4
    Total controls satisfied: 5
-   Regulatory deadline: EU AI Act Aug 2, 2026
+   Regulatory deadline: EU AI Act Dec 2, 2027 (Annex III, per the June 2026 omnibus agreement)
    Estimated effort: 8 days (depends on UC-25 telemetry availability)
 
 [continued for top 10]
@@ -199,7 +199,7 @@ None identified for this control as of 2026-04-18.
 - **The ATT&CK ↔ compliance crosswalks are starting points, not finished products.** Use them to seed the mapping and reduce LLM workload. Validate against your specific environment.
 - **Cross-regime optimization is the most-overlooked benefit.** Most teams build detections framework-by-framework, repeating work. The cross-regime view exposes that one well-designed detection often satisfies 5+ controls across 3+ frameworks. This is the ROI argument for the use case.
 - **Compliance drift is real.** A rule retired today affects compliance posture today. Wire UC-28 into your detection-as-code lifecycle so disabling a rule triggers a compliance impact check.
-- **EU AI Act Article 15 specifically requires logging.** If your environment includes high-risk AI systems under Annex III, the EU AI Act enforcement deadline (Aug 2, 2026) is a hard date. Combine this use case with [UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md) for the AI-agent telemetry side.
+- **EU AI Act Article 15 specifically requires logging.** If your environment includes high-risk AI systems under Annex III, the delayed deadline (Dec 2, 2027, provisional pending Official Journal publication) is still a hard date, and the retention period must be running before it. Combine this use case with [UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md) for the AI-agent telemetry side.
 
 ## Dependencies
 
@@ -224,7 +224,7 @@ None identified for this control as of 2026-04-18.
 - **Compliance teams have not heard of MITRE ATT&CK** — and detection engineering teams have not heard of NIST AU-12(1). The bridge between the two languages is the single highest-value soft outcome of this use case. Run shared workshops between DE and compliance to validate the AI mappings.
 - **GRC platforms (ServiceNow IRM, MetricStream, LogicGate, OneTrust) are the consumers of the evidence packages.** Output should be deployable into the GRC tool's structure. Plan integration up front.
 - **Audit cycles are slow but binding.** A finding written into an audit report in March affects budget and headcount in October. Detection-engineering teams that ignore compliance findings create operational risk. The cross-regime view helps prioritize.
-- **EU AI Act is the most consequential 2026 milestone for SOC compliance.** If your organization deploys AI systems classified as high-risk under Annex III (and many SOC AI deployments may approach this category), the Article 15 cybersecurity and logging controls are enforceable Aug 2, 2026. The penalties are large enough to be material.
+- **EU AI Act remains the most consequential milestone for SOC compliance, one year later than planned.** If your organization deploys AI systems classified as high-risk under Annex III (and many SOC AI deployments may approach this category), the Article 15 cybersecurity and logging controls become enforceable Dec 2, 2027 under the June 2026 omnibus agreement. The penalties are large enough to be material. NIST's COSAiS agent overlays were still undrafted in September 2026; the EU DORA supervisors' July 2026 frontier-AI statement tells financial entities to inventory AI assets and put AI into the SOC and red team, under a regime that is already enforceable.
 - **Sector regulators are catching up to AI.** Financial services (OCC, FRB), healthcare (HHS), critical infrastructure (CISA) are all publishing AI-specific guidance in 2026. The framework library will grow; design for that.
 - **Avoid compliance theater.** A detection rule that satisfies a control on paper but doesn't fire in practice is worse than no rule, because it gives false assurance. Tie compliance evidence to UC-26 validation results — a control is satisfied only by rules that actually function.
 
@@ -235,6 +235,7 @@ None identified for this control as of 2026-04-18.
 - [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — Source of evidence for EU AI Act Article 15 logging
 - [UC-31: Detection Content Provenance](../rule-content-engineering/31-detection-content-provenance.md) — Auditors care about who authored, signed, and modified each control-satisfying detection
 - [UC-22: Detection Program Health Reporting](../strategic/22-detection-program-health-reporting.md) — Compliance posture rolls up into program health narrative
+- [Governance Mapping](../../docs/governance-mapping.md) -- the 2026 guidance table (CISA agentic AI, US executive order, DORA, OWASP Agent Control Standard) and the EU AI Act status.
 
 ## References
 

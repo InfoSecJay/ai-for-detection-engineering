@@ -234,6 +234,9 @@ Translation notes:
 
 - **Provenance requirement**: Every AI-generated rule must carry provenance metadata identifying it as AI-generated, the model used, the prompt version, the human reviewer, and the validation harness pass. This is a non-negotiable requirement for compliance-sensitive environments and a prerequisite for [UC-31 (Detection Content Provenance & Supply Chain Integrity)](31-detection-content-provenance.md).
 
+**September 2026 update.** The vendor loops converged on preview-before-save: Elastic's AI rule creation (9.4, ES\|QL only) runs the generated query against live data and shows the results before the rule exists; Splunk's Detection Builder agent (alpha) drafts but cannot save, clone, or change status; Panther delivers rules as pull requests with generated tests. The practitioner loops converged on search-before-create and a draft-only gate: Haag's pipeline refuses to open a pull request until the corpus was searched, atomics ran or telemetry was simulated, and the SIEM validated the draft (2026-02-02); LimaCharlie puts a validation gate between every stage and a fresh model instance in review. Florian Roth's August 2026 position is the frame for all of it: drafting and evidence collection are good targets for autonomy, enforcement is not, and defenders pay for every false positive. [UC-34](34-corpus-grounded-detection-engineering.md) is the tool layer that makes the corpus search, the schema check, and the retrospective query part of this use case rather than optional extras; [UC-36](36-attack-detection-strategy-remapping.md) supplies ATT&CK Analytics as specifications for rules that do not exist yet.
+**Benign sets decide the false-positive rate.** "A detection earns its false-positive rate by staying calm when benign traffic looks like an attack" (Waldrep, Detection Engineering Weekly 164, 2026-07-22). Generated rules validated only against synthetic benign data have not earned anything; source the benign set from production.
+
 ## Related Use Cases
 
 - [UC-17: Rule Comparison and Gap Analysis](17-rule-comparison-and-gap-analysis.md) -- Identified coverage gaps become generation targets. The gap analysis says "we have no rule for T1003.003 NTDS.dit extraction"; rule generation produces the candidate.
@@ -245,6 +248,9 @@ Translation notes:
 - [UC-25: AI Agent & MCP Activity Detection](25-ai-agent-mcp-detection.md) -- UC-19's generation patterns apply directly to writing detections for the new AI-agent attack surface.
 - [UC-26: Continuous Detection Validation](26-continuous-detection-validation.md) -- Validates generated rules against real attack execution, not just synthetic data.
 - [UC-31: Detection Content Provenance & Supply Chain Integrity](31-detection-content-provenance.md) -- AI-generated rules must carry full provenance metadata.
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](34-corpus-grounded-detection-engineering.md) -- search-before-create, validation interpretation, draft PR.
+- [UC-36: ATT&CK Detection Strategy and Analytic Re-mapping](36-attack-detection-strategy-remapping.md) -- Analytics as rule specifications.
+- [UC-35: Threat Landscape to Detection Backlog](../strategic/35-threat-landscape-to-detection-backlog.md) -- where the "what to build" items come from.
 
 ## References
 

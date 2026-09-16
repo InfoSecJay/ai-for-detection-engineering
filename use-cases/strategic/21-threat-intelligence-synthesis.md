@@ -191,6 +191,8 @@ encrypted channels.
 
 - **2026 vendor implementations exist**: CardinalOps TI-Ops shipped agentic exposure-management workflows that map CTI to coverage gaps. Microsoft's CTI-REALM benchmark (Mar 2026) provides a public eval methodology for end-to-end CTI-to-rule pipelines. SOC Prime Uncoder AI v2 includes CTI enrichment and IOC-to-query conversion. Build-vs-buy applies as with other UCs: vendor-native is convenient if in-stack; UC-21 here remains valuable for environments needing transparent reasoning chains and integration with custom posture-scoring outputs.
 
+**September 2026 update.** The bulk, scored, ranked version of this use case is [UC-35](35-threat-landscape-to-detection-backlog.md); this one remains the per-report extraction it calls. Two report types became routine inputs in 2026: AI-provider threat intelligence (Anthropic's September 2026 report on malicious use of its models and Google's threat intelligence group's tracker of adversaries moving from prompting to autonomous multi-agent operations) and the vendor mid-year reports that now all carry an AI dimension. Label observed versus predicted on extraction; the AI framing is where marketing and evidence blur. ATT&CK's agile releases (groups and software between majors, from August 2026) mean actor mappings can change monthly; extract against the current STIX bundle, not a cached one.
+
 ## Related Use Cases
 
 - [UC-06: MITRE ATT&CK Posture Scoring](../posture-assessment/06-mitre-attack-posture-scoring.md) — Provides the posture data that makes gap assessment meaningful.
@@ -199,6 +201,7 @@ encrypted channels.
 - [UC-17: Rule Comparison & Gap Analysis](../rule-content-engineering/17-rule-comparison-and-gap-analysis.md) — Semantic rule comparison can validate whether existing rules truly cover described TTPs.
 - [UC-19: Detection Rule Generation](../rule-content-engineering/19-detection-rule-generation.md) — Downstream consumer of work orders generated here.
 - [UC-22: Detection Program Health Reporting](../strategic/22-detection-program-health-reporting.md) — CTI synthesis findings feed into program health narrative.
+- [UC-35: Threat Landscape to Detection Backlog](35-threat-landscape-to-detection-backlog.md) -- runs this extraction across the season's reports and ranks the result.
 
 ## References
 

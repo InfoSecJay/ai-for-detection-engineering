@@ -227,6 +227,8 @@ Work orders generated:                       412
 - **Detection coverage isn't binary, even after validation.** A passing validation says "the rule fires on this specific test in this specific environment." It does not say "the rule will catch every attacker who attempts this technique." Treat continuous validation as a tripwire for regressions, not a guarantee of detection.
 - **Vendor capabilities exist.** AttackIQ, Picus, Cymulate, SafeBreach offer breach-and-attack simulation; SANS SEC598 productizes the agentic CDV pattern; Skyhawk and others are pushing autonomous red team. AiStrike's "Continuous Detection Engineering" framing at RSAC 2026 productized this loop. LimaCharlie's daily MDR pipeline runs the same pattern. For most environments, vendor-native is faster; this use case applies for environments needing customization or self-hosted.
 
+**September 2026 update.** Atomic Red Team and Caldera are now reachable as MCP tools (an Atomic server with execution disabled unless explicitly enabled; a Caldera server with hashed payload allow-lists), which lets the test-selection step of this use case run in the same agent loop as drafting ([UC-34](34-corpus-grounded-detection-engineering.md)). Two operating rules from public practice: simulate the telemetry the rule keys on rather than running samples (copy the binary, write the key, issue the API call in a lab tenant), and keep the validation agent diagnose-only for pipeline problems after a July 2026 post-mortem in which the agent edited forwarder configuration unprompted. The benign side matters as much as the atomic side: a rule validated only against synthetic benign traffic has not earned its false-positive rate.
+
 ## Related Use Cases
 
 - [UC-23: Synthetic Detection Testing Data Generation](23-synthetic-detection-testing-data.md) — Synthetic logs (without execution) for testing parsing-side logic; UC-26 is real-execution-side
@@ -234,6 +236,7 @@ Work orders generated:                       412
 - [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — Validation distinguishes "rule silent because no attacks" from "rule silent because broken"
 - [UC-06: MITRE ATT&CK Posture Scoring](../posture-assessment/06-mitre-attack-posture-scoring.md) — Validation results feed posture scoring (a passing-validation rule scores higher than an unvalidated rule)
 - [UC-19: Detection Rule Generation](19-detection-rule-generation.md) — Generated rules should be validated before deployment
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](34-corpus-grounded-detection-engineering.md) -- emulation catalogs as allow-listed tools in the authoring loop.
 
 ## References
 

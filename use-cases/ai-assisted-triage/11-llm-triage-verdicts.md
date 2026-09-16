@@ -129,7 +129,7 @@ This example illustrates the core value: the LLM recognized that a historically 
 
 5. **Cost management.** Each triage verdict consumes LLM tokens. A context package with full enrichment can be 2,000-4,000 tokens input plus 500-1,000 tokens output. At scale (hundreds of alerts per day), this is a meaningful operational cost. Monitor token usage and optimize context packages to include only relevant fields.
 
-6. **Model selection.** Larger models (Claude Sonnet/Opus, GPT-4) produce significantly better reasoning than smaller models. The marginal cost of a better model is trivial compared to the cost of analyst time reviewing bad verdicts. Do not optimize for the cheapest model — optimize for verdict quality.
+6. **Model selection.** Larger models (the Claude 5 family's Sonnet and Opus tiers and their competitors) produce significantly better reasoning than smaller models. The marginal cost of a better model is trivial compared to the cost of analyst time reviewing bad verdicts. Do not optimize for the cheapest model — optimize for verdict quality.
 
 7. **Feedback loop.** Capture analyst overrides of LLM verdicts. When an analyst changes a verdict from FP to TP (or vice versa), log the full context package, the LLM verdict, and the analyst's correction. This data is invaluable for prompt refinement and eventual fine-tuning.
 
@@ -180,6 +180,10 @@ Alert fires → SOAR playbook runs enrichment steps → context package assemble
 
 **Adversarial inputs are now the norm.** Prompt injection in alert payloads, social-engineered framing in email-related alerts, and PROMPTFLUX/PROMPTSTEAL-class malware (Mandiant M-Trends 2026) that calls LLMs mid-execution all affect this use case. Apply the controls in [adversarial-ai-considerations.md](../../concepts/adversarial-ai-considerations.md) — specifically Attack 1 (prompt injection), Attack 4 (feedback poisoning), and Attack 9 (LLM-callout malware detection).
 
+**Production evidence arrived (September 2026 update).** Elastic's internal SOC reported triage accuracy moving from 60% to 92% once agents received the rule's investigation guide and 30 days of closure reasons as context (2026-08-25), LLM calls per alert cut from 19 to between 7 and 9 with stopping checklists and no-requery rules (2026-07-27), and a specialized-agent design at $0.69 per Windows investigation versus $3.42 unified (2026-07-24). Anthropic's internal system reported false positives falling from 33% to 7%, and Databricks' seventeen-agent design a 3.2% escalation rate with escalations ten times likelier to be true (self-reported, single-organization, mid-2026). The common thread is the prerequisites list above: structured dispositions, investigation guides (UC-15), and context assembled before the model call, now including a precomputed entity profile ([UC-32](32-entity-behavior-profile.md)).
+**Reasoning and enforcement stay separate.** Florian Roth's August 2026 argument applies directly: defenders pay for every false positive, so verdicts should feed a human or a separately approved playbook, never an enforcement action, until measured precision justifies it. Elastic 9.5's Alert Zero writes a verdict note (true positive, false positive, inconclusive, with confidence and rationale) onto the alert and offers optional auto-close of high-confidence false positives, which is the same shape as the confidence-banded routing this use case describes.
+**Vendor status, September 2026.** Microsoft's Security Alert Triage Agent is GA for email and collaboration alerts and preview for identity and cloud; Google's Triage and Investigation Agent remained a free trial through August and is not GA; Elastic's Alert Zero shipped in 9.5; SentinelOne's Purple AI moved to zero-click investigations. Buyer trust lags: 53% of organizations trust AI even for narrowly defined actions (Arctic Wolf, 2026-07-28) and 37% trust its detection and response ability (SANS AI Survey, 2026-08-17).
+
 ## Related Use Cases
 
 - [UC-12: Alert Cluster Narrative Synthesis](12-alert-cluster-narrative-synthesis.md) — Applies similar LLM reasoning to clusters of related alerts rather than individual alerts.
@@ -193,6 +197,7 @@ Alert fires → SOAR playbook runs enrichment steps → context package assemble
 - [UC-33: Identity and Non-Human Identity Resolution](33-identity-nhi-resolution.md) -- The canonical identity key that makes entity history and prior dispositions attach to the right person or workload.
 - [Validation Harness](../../concepts/validation-harness.md) — Calibration measurement (ECE) is essential for this use case.
 - [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md) — Prompt injection, feedback poisoning, LLM-callout malware controls.
+- [Detection Program Building Blocks](../../docs/detection-program-building-blocks.md) -- Block 6, and why this use case is built last, not first.
 
 ## References
 

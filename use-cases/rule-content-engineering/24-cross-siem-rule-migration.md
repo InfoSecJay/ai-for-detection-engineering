@@ -199,6 +199,8 @@ Effort saved:
 - **MITRE ATT&CK v18 schema differences.** v18's Detection Strategies + Analytics replace the legacy Detections + Data Sources schema (see UC-06 update). Migrating rules also presents the opportunity to re-tag against v18 — bundle the schema migration with the platform migration where possible.
 - **Vendor-native versions exist for some pairs.** Microsoft Sentinel's AI-Powered SIEM Migration (Splunk, QRadar → Sentinel) and Elastic's Automatic Migration (Splunk → Elastic) and SOC Prime Uncoder AI v2 (10+ source / 21+ target) are commercial implementations of this use case. Build-vs-buy depends on direction (vendor-supported pairs cheaper to buy) and whether you need cross-vendor neutrality.
 
+**September 2026 update.** Elastic added Sentinel-to-Elastic rule migration as a 9.5 preview (scheduled and near-real-time analytics rules, watchlists to ES\|QL lookups, ARM export validation) alongside the GA Splunk path and the QRadar path from 9.3; Microsoft's SIEM migration experience remains the Splunk-and-QRadar-to-Sentinel reference. The public corpora behind [UC-34](34-corpus-grounded-detection-engineering.md) are the target library to match against before translating anything: Detection Explorer indexes Sentinel, Elastic, Splunk, Google SecOps, and Panther content with per-rule quality scores and licenses, so "adopt the target's prebuilt rule" can be decided on evidence and with attribution. Any migration that lands on a stack at 9.5 or later also crosses the ATT&CK v19 boundary; run [UC-36](36-attack-detection-strategy-remapping.md) on the migrated corpus.
+
 ## Related Use Cases
 
 - [UC-17: Rule Comparison & Gap Analysis](17-rule-comparison-and-gap-analysis.md) — Foundational semantic comparison capability scaled here to corpus level
@@ -207,6 +209,8 @@ Effort saved:
 - [UC-31: Detection Content Provenance](31-detection-content-provenance.md) — Migration is a major rule-authorship-attribution event; signing/provenance applies
 - [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — Identifies dead source rules to retire rather than migrate
 - [UC-06: MITRE ATT&CK Posture Scoring](../posture-assessment/06-mitre-attack-posture-scoring.md) — Use migration as opportunity to re-tag for ATT&CK v18 schema
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](34-corpus-grounded-detection-engineering.md) -- the target-library search and license tracking.
+- [UC-36: ATT&CK Detection Strategy and Analytic Re-mapping](36-attack-detection-strategy-remapping.md) -- re-tagging after migration.
 
 ## References
 

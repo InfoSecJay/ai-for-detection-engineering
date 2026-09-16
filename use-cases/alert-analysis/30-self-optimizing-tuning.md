@@ -235,6 +235,8 @@ Suggested next action: Schedule rule review meeting with detection engineering.
 - **Track dispositioner-reliability over time.** A reliable dispositioner today may become unreliable after burnout, role change, or compromise. Continuous tracking is required, not a one-time profile.
 - **Closed-loop tuning is what the vendor "self-optimizing detection" claims actually mean.** Customers asking "why don't you do what Hunters Pathfinder does?" are asking for UC-30. The build-vs-buy decision rests on whether the vendor's auto-eligibility policy and rollback safety match your risk appetite.
 
+**September 2026 update.** Two platform features make the guardrails easier to build: Elastic 9.5's rule change history with restore and JSON diff (GA) gives the rollback step a native mechanism, and closing reasons synced to alerts (9.4 and 9.5) give the trigger step structured dispositions without a case-platform sync. The disposition stream this use case consumes is the same one [UC-32](../ai-assisted-triage/32-entity-behavior-profile.md) materializes at the user x rule x day grain; build it once. Vendors continued to productize the closed loop (Hunters, Prophet, Intezer, LimaCharlie); none publishes its revert rate.
+
 ## Related Use Cases
 
 - [UC-03: Automated Rule Tuning Recommendations](03-automated-rule-tuning-recommendations.md) — UC-30 closes the loop on UC-03's recommendations.
@@ -243,6 +245,7 @@ Suggested next action: Schedule rule review meeting with detection engineering.
 - [UC-04: Detection Drift Monitoring](04-detection-drift-monitoring.md) — Post-deployment drift is one of the rollback triggers
 - [UC-31: Detection Content Provenance](../rule-content-engineering/31-detection-content-provenance.md) — Auto-applied changes must carry full provenance
 - [UC-11: LLM Triage Verdicts](../ai-assisted-triage/11-llm-triage-verdicts.md) — Confidence-banded routing pattern shared
+- [UC-32: Entity Behavior Profile for AI Triage](../ai-assisted-triage/32-entity-behavior-profile.md) -- shares the disposition-bearing daily grain.
 
 ## References
 

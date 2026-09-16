@@ -172,6 +172,8 @@ Example for CTI alignment:
 
 - **MITRE ATT&CK v18 schema migration (Oct 2025)**: The replacement of legacy Detections / Data Sources with Detection Strategies + Analytics changes the comparison primitives. Comparing two rules under v18 requires comparing not just the queries but the Detection Strategies and Analytics they instantiate. Plan for v18-aware comparison as your corpus migrates.
 
+**Two new consumers (September 2026 update).** The semantic comparison this use case describes is the core of [UC-34](34-corpus-grounded-detection-engineering.md), where the second rule is a public-corpus candidate returned by a corpus search (search before create), and of [UC-36](36-attack-detection-strategy-remapping.md), where the second "rule" is an ATT&CK Analytic and the verdict is full, partial (with the missing element named), or none. Detection Explorer's observable-level diff endpoint (`/compare/diff`) and Haag's `find_similar_detections` now provide the deterministic candidate generation; the judgment stays here.
+
 ## Related Use Cases
 
 - [UC-16: Observable Artifact Extraction](16-observable-artifact-extraction.md) -- Observable inventories are the foundation for meaningful rule comparison.
@@ -180,6 +182,8 @@ Example for CTI alignment:
 - [UC-15: LLM Investigation Guide Generation](15-llm-investigation-guide-generation.md) -- When gap analysis identifies redundant rules for consolidation, investigation guides need updating.
 - [UC-24: Cross-SIEM Rule Migration & Semantic Translation](24-cross-siem-rule-migration.md) -- Scales UC-17's comparison logic to corpus-level migration anchored on a target SIEM's prebuilt library.
 - [UC-26: Continuous Detection Validation](26-continuous-detection-validation.md) -- Validation results inform whether "redundant" rules actually provide complementary detection coverage in practice.
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](34-corpus-grounded-detection-engineering.md) -- overlap verdicts against corpus candidates.
+- [UC-36: ATT&CK Detection Strategy and Analytic Re-mapping](36-attack-detection-strategy-remapping.md) -- rule-to-Analytic matching.
 
 ## References
 

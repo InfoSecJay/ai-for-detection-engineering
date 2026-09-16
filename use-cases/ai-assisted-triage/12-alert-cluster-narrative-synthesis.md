@@ -258,6 +258,8 @@ tuning methodology.
 
 **Scale.** Cluster narratives are generated less frequently than individual triage verdicts (UC-11) because correlation reduces many alerts into fewer clusters. A SOC generating 1,000 alerts per day might produce 50-100 clusters. At 50-100 LLM calls per day, cost and latency are negligible.
 
+**September 2026 update.** Elastic's Attack Discovery 2.0 (9.5, 2026-08-04) generates narratives through workflows with alerting-framework persistence, verifies that every alert ID it cites exists before publishing (a fail-closed "ground-truthing gate"), and drafts missed-detection rule proposals behind an explicit approval step; the cite-and-verify pattern this use case prescribes is now a product control. Elastic also published thirty-plus higher-order ES\|QL rules over the alerts index (2026-04-02) that produce the pre-correlated clusters this use case narrates, at 20 to 30 incidents a day, and an ES\|QL `COMPLETION` command (GA 9.3) that puts an LLM verdict inside such a rule; treat that as a triage step running in the rule engine, with the same calibration and injection controls as UC-11. The entity profile from [UC-32](32-entity-behavior-profile.md) should be attached per entity in the cluster so the narrative can say what is unusual for each principal, not only what happened.
+
 ## Related Use Cases
 
 - [UC-11: LLM Triage Verdicts](11-llm-triage-verdicts.md) — Produces verdicts for individual alerts; cluster narratives synthesize across multiple related alerts. These can operate in parallel or sequentially (individual verdicts first, then cluster synthesis for grouped alerts).
@@ -265,6 +267,7 @@ tuning methodology.
 - [UC-14: Agentic Investigation Execution](14-agentic-investigation-execution.md) — For high-severity clusters assessed as likely true positives, agentic investigation can automatically execute the recommended actions.
 - [UC-08: Kill Chain Completeness Analysis](../posture-assessment/08-kill-chain-completeness-analysis.md) — Cluster narratives that map activity to attack stages provide empirical data on whether kill chain detection coverage works in practice.
 - [UC-05: Temporal Pattern Detection](../alert-analysis/05-temporal-pattern-detection.md) — Recurring benign clusters (e.g., nightly build server patterns) identified here feed into temporal pattern analysis and tuning.
+- [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md) -- per-entity context for each principal in the cluster.
 
 ## References
 

@@ -271,6 +271,8 @@ Each dimension is normalized to 0-100 and weighted by domain. Weights vary becau
 
 **Vendor commoditization context (2026).** Splunk Detection Studio (GA 2026) ships built-in MITRE coverage scoring in the console. Sentinel MCP server includes a Graph Tool for coverage assessment. Google SecOps Unified Rules + Rules API (March 2026) include MITRE tag sync. Build-vs-buy: vendor-native is convenient if you're single-platform; UC-06 here remains valuable for multi-platform coverage and for environments that need transparent, vendor-neutral scoring methodology. The two-level scoring (per-rule SQS → per-technique confidence) and the LLM-narrated executive synthesis depth are uncommon in vendor-built capabilities.
 
+**ATT&CK v19 and Detection Strategy coverage (September 2026 update).** v19 (2026-04-28) split Defense Evasion into Stealth (TA0005) and Defense Impairment (TA0112) and brought the Enterprise catalog to 697 Detection Strategies and 1,758 Analytics; v19.2 (August) began agile releases for groups and software between majors. Two consequences for this use case: per-tactic scores keyed on the old single Defense Evasion tactic split into two tiers, and one of them (Defense Impairment) is the weakest tactic in the public corpus; and a truer coverage dimension is now available, which Detection Strategies of a technique the corpus implements, rather than whether any rule mentions the technique. [UC-36](../rule-content-engineering/36-attack-detection-strategy-remapping.md) produces that dimension. Elastic's detection-rules tooling ships multi-version threat mappings (v18 for stacks through 9.4, v19 for 9.5 and later); no public corpus maps rules to Detection Strategy identifiers yet.
+
 ## Related Use Cases
 
 - [UC-01: Detection Performance Analytics](../alert-analysis/01-detection-performance-analytics.md) — produces the per-rule metrics that feed Signal Quality scoring.
@@ -284,6 +286,8 @@ Each dimension is normalized to 0-100 and weighted by domain. Weights vary becau
 - [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — same posture scoring methodology applies to MITRE ATLAS coverage for the AI-agent attack surface.
 - [UC-26: Continuous Detection Validation](../rule-content-engineering/26-continuous-detection-validation.md) — validation evidence elevates a rule's signal quality and feeds the per-technique confidence score.
 - [UC-28: Detection Coverage Mapping for Compliance](28-compliance-detection-mapping.md) — same scoring methodology applied to a compliance-control taxonomy instead of MITRE ATT&CK.
+- [UC-36: ATT&CK Detection Strategy and Analytic Re-mapping](../rule-content-engineering/36-attack-detection-strategy-remapping.md) -- supplies the per-Detection-Strategy coverage dimension and the v19 re-tag.
+- [UC-35: Threat Landscape to Detection Backlog](../strategic/35-threat-landscape-to-detection-backlog.md) -- consumes posture scores as the "our coverage" input to the quarterly ranking.
 
 ## References
 

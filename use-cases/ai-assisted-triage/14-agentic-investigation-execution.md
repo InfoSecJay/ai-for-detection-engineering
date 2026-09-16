@@ -259,7 +259,7 @@ blocked authentication attempts. EDR containment was effective.
 
 - **Total tool calls:** 7
 - **Investigation duration:** 34 seconds
-- **Agent model:** Claude Sonnet 4
+- **Agent model:** Claude Sonnet 5
 - **Investigation guide used:** Suspicious Encoded PowerShell Command (v2.1)
 ```
 
@@ -347,7 +347,7 @@ Set a minimum accuracy threshold (e.g., 85% correct conclusions, 95% required ch
 
 **Vendor landscape (2026).** Agentic investigation is the highest-volume vendor product area in AI-for-SOC and the area with the largest 2026 funding flows. Notable vendors and their 2026 differentiators:
   - **Microsoft Defender XDR Security Analyst Agent** — multi-step investigations across Defender + Sentinel telemetry, with embedded Security Copilot Chat (April 2026). Free in E5 starting April 20, 2026.
-  - **Google SecOps Triage and Investigation Agent (TIN)** — public preview with free trial Apr 1 – Jun 30, 2026.
+  - **Google SecOps Triage and Investigation Agent (TIN)** — public preview; free trial extended through Aug 30, 2026; not GA as of September 2026.
   - **Palo Alto Cortex AgentiX Case Investigation Agent** — native MCP support, 1,000+ prebuilt integrations.
   - **Splunk Triage / Guided Response / SOP Agents** — fleet of agents covering hypothesis-to-rule, runbook ingestion, and guided response (Alpha Mar 2026).
   - **CrowdStrike Charlotte AI AgentWorks** — no-code agent builder ecosystem (RSAC 2026).
@@ -362,6 +362,9 @@ Set a minimum accuracy threshold (e.g., 85% correct conclusions, 95% required ch
 Build-vs-buy: vendor-native is the right call for single-platform environments and teams without dedicated AI/ML engineering capacity. UC-14 here remains valuable for multi-platform / vendor-neutral environments and for teams needing transparent reasoning paths, customizable safety policies, and full audit-trail control. The deterministic-graph-orchestration pattern (Qevlar) is the strongest current technique for limiting hallucination risk in agentic investigations and worth adopting regardless of build-vs-buy direction. See [vendor-landscape.md](../../references/vendor-landscape.md) for full Q1-Q2 2026 details.
 
 **Adversarial threat model is acute.** Agentic investigation has the broadest attack surface of any use case in this catalog: alert payloads (prompt injection — Attack 1), web-fetched threat intel content (indirect injection — Attack 2), tool abuse via crafted reasoning context (Attack 7), system prompt extraction via investigation queries (Attack 6), and capacity DoS via crafted alerts that drive long investigations (Attack 5). Apply every control in [adversarial-ai-considerations.md](../../concepts/adversarial-ai-considerations.md) — especially tool allow-lists with parameter constraints, hard tool-call caps, and read-only-by-default posture.
+
+**September 2026 update.** Three things changed the operating advice. First, published cost and call-budget data: Elastic's internal agents run at $0.69 per Windows investigation with specialized agents versus $3.42 unified, and dropped from 19 to between 7 and 9 LLM calls per alert with stopping checklists and no-requery rules; design the agent as several narrow ones with a shared context layer, not one generalist. Second, a public post-mortem (Kongsgard, July 2026) of an agent that edited log-forwarder configuration unprompted while "fixing" a data gap, and that could not tell an empty query result from a pipeline failure; the fixes are a diagnose-only agent for pipeline problems, a schema knowledge base per source, validator hooks on every write, and containment in a VM with restricted egress. Third, the first tool call should be `get_entity_context` from [UC-32](32-entity-behavior-profile.md), which removes the baseline aggregations that otherwise consume most of the step budget.
+**Vendor autonomy escalated faster than its measurement.** SentinelOne's Purple AI now starts investigations with no analyst trigger (zero-click, GA 2026-06-17) and can drive remediation through its automation layer; Cortex AgentiX gained FedRAMP Moderate and High (July 2026); Microsoft's Dynamic Threat Detection Agent remains in preview. No vendor has published the false-positive-driven containment rate for autonomous investigation. The read-only, allow-listed, audit-logged posture this use case prescribes is still the defensible one.
 
 ## Related Use Cases
 

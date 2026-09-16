@@ -160,11 +160,14 @@ A structured investigation guide per rule, in markdown or your documentation sys
 - **Metric**: Track analyst feedback on guide usefulness. A simple thumbs-up/thumbs-down on each guide during alert handling builds a quality signal over time.
 - **Cost**: At approximately $0.01-0.05 per guide generation (depending on model and prompt size), generating guides for 1,000 rules costs $10-50. Regeneration on rule changes is negligible. This is not a cost-prohibitive workload.
 
+**The guides are the highest-leverage context an agent gets (September 2026 update).** Elastic's account of its internal agentic SOC reports triage accuracy moving from 60% to 92% once the rule's investigation guide and thirty days of closure reasons were placed in the agent's context, and names writing investigation guides as the lesson (2026-08-25). Jack Naglieri's May 2026 argument sharpens what to write: guides consumed by agents should state the threat model and the judgment criteria (what would make this a true positive, what would make it benign, what evidence settles it) rather than step-by-step click paths, because an agent with the criteria can improve the detection, not just close the alert. Generate for both readers: the analyst and the agent.
+
 ## Related Use Cases
 
 - [UC-16: Observable Artifact Extraction](16-observable-artifact-extraction.md) -- Extracted observables feed into the "what to look for" section of investigation guides.
 - [UC-18: Rule Quality Assessment](18-rule-quality-assessment.md) -- Quality issues identified in rules should be fixed before generating investigation guides from flawed logic.
 - [UC-19: Detection Rule Generation](19-detection-rule-generation.md) -- When new rules are generated, investigation guides should be generated alongside them.
+- [UC-32: Entity Behavior Profile for AI Triage](../ai-assisted-triage/32-entity-behavior-profile.md) -- the guide tells the agent which profile fields matter for this rule.
 
 ## References
 

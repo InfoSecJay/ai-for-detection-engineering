@@ -177,6 +177,8 @@ Projected Post-Remediation Coverage: 62.5% at Functional or above
 
 **Progress tracking matters.** Run this analysis quarterly against the same adversary profiles and track score changes over time. Showing "Q4 coverage of APT-X TTPs was 37.5% Functional; after targeted tuning, Q1 coverage is 62.5% Functional" is a concrete, defensible metric for the value of detection engineering investment.
 
+**Agile ATT&CK releases (September 2026 update).** ATT&CK v19.2 (August 2026) was MITRE's first agile release: groups and software only, between the semiannual majors, adding ShinyHunters (G1057), TeamPCP (G1056), and the Kali365 phishing-as-a-service platform (S9044). Actor-to-technique edges now change monthly; a pipeline that re-syncs ATT&CK only on major versions will prioritize gaps against stale actor profiles. Sync monthly and diff the actors against the [threat priorities](../../docs/threat-priorities-2026-2027.md). The quarterly, program-level version of this use case, which decides which actors and reports to run it on, is [UC-35](../strategic/35-threat-landscape-to-detection-backlog.md).
+
 ## Related Use Cases
 
 - [UC-06: MITRE ATT&CK Posture Scoring](06-mitre-attack-posture-scoring.md) — provides the posture scores consumed by this use case.
@@ -185,6 +187,8 @@ Projected Post-Remediation Coverage: 62.5% at Functional or above
 - [UC-17: Rule Comparison & Gap Analysis](../rule-content-engineering/17-rule-comparison-and-gap-analysis.md) — semantic comparison of existing rules against CTI-described behaviors.
 - [UC-19: Detection Rule Generation](../rule-content-engineering/19-detection-rule-generation.md) — generates candidate rules for gaps identified by this use case.
 - [UC-21: Threat Intelligence Synthesis](../strategic/21-threat-intelligence-synthesis.md) — broader CTI synthesis that feeds into this use case.
+- [UC-35: Threat Landscape to Detection Backlog](../strategic/35-threat-landscape-to-detection-backlog.md) -- the quarterly ranking that selects which actors and reports this use case prioritizes against.
+- [UC-36: ATT&CK Detection Strategy and Analytic Re-mapping](../rule-content-engineering/36-attack-detection-strategy-remapping.md) -- keeps the technique and actor data current across v19 and agile releases.
 
 ## References
 

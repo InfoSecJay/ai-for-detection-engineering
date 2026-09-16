@@ -210,12 +210,15 @@ FROM .internal.alerts-security.alerts-default-*
 
 **This is NOT a replacement for query language skills.** Natural language query is a convenience tool that accelerates common lookups. Analysts still need to understand the SIEM query language for complex investigations, rule development, and cases where the LLM's generated query is incorrect. Position this as a productivity enhancement, not a skill replacement.
 
+**MCP made the query tool a commodity (September 2026 update).** Every major platform now exposes natural-language-to-query through an MCP server or built-in agent: Sentinel's data exploration tools (table search then data-lake KQL, with saved KQL turned into deterministic custom tools), Splunk MCP Server 2.0 (SPL and SPL2 generation with an allow-list and per-tool limits), Elastic Agent Builder (ES\|QL tools, GA 9.3, with the AI rule creation feature previewing generated queries against live data), and Google SecOps' remote MCP support. What remains to build is the federated, multi-platform version and the guardrails: read-only tokens, query allow-lists, and the interpretation of empty results, which most engines return with no error for a nonexistent field. [UC-34](../rule-content-engineering/34-corpus-grounded-detection-engineering.md) covers the tool-layer governance.
+
 ## Related Use Cases
 
 - [UC-11: LLM Triage Verdicts](11-llm-triage-verdicts.md) — Triage verdicts often trigger follow-up questions that natural language query can answer.
 - [UC-12: Alert Cluster Narrative Synthesis](12-alert-cluster-narrative-synthesis.md) — After reading a cluster narrative, analysts can drill into specific details via natural language queries.
 - [UC-14: Agentic Investigation Execution](14-agentic-investigation-execution.md) — Agentic investigation uses the same text-to-query capability as one of its tools, but in an automated multi-step loop rather than an interactive analyst-initiated mode.
 - [UC-01: Detection Performance Analytics](../alert-analysis/01-detection-performance-analytics.md) — Analysts can query alert performance data in natural language ("which rules have the highest volume this month?").
+- [UC-34: Corpus-Grounded Detection Engineering via MCP](../rule-content-engineering/34-corpus-grounded-detection-engineering.md) -- the MCP tool landscape and its governance.
 
 ## References
 
