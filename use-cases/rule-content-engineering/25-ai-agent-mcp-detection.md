@@ -127,6 +127,8 @@ What is explicitly *not* AI value here: detecting bypass flags, config-file writ
 
 ### Outputs
 
+**Alert tags for correlation.** The base rules in this use case feed the Tier 8 agent-plane correlation rules, so each one carries exactly one of six rule tags: `Agent Plane: Ancestry`, `Agent Plane: Config Change`, `Agent Plane: Agent Execution`, `Agent Plane: Credential Exposure`, `Agent Plane: Usage Anomaly`, or `Agent Plane: Tool-Call Deviation`. The contract (which rule emits each tag and which correlation rule consumes it) is in the [correlation rule catalog](../../correlation-rules/correlation-rule-catalog.md#agent-plane-alert-tags-contract-with-uc-25). A base rule without its tag is invisible to CORR-8A through CORR-8E.
+
 **Evidence assembly**, for example in Elastic (ES|QL over the alerts index; `custom.ai_agent.name` stands in for whatever your enrichment writes):
 
 ```esql

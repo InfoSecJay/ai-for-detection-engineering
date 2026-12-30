@@ -5,265 +5,177 @@
 ## Metadata
 
 - **Rule ID:** `CORR-6I`
-- **Tier:** 6 — Novelty and Anomaly Detection
+- **Tier:** 6 -- Novelty and Anomaly Detection (family F5 Novelty; DEBMM Tier 3 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect entities exhibiting combinations of MITRE ATT&CK tactics that have rarely or never been observed together in the environment's alert history. Most attacks follow predictable tactic sequences (Initial Access, Execution, Persistence). An entity exhibiting Reconnaissance + Impact (unusual pairing) or Collection + Defense Evasion + Exfiltration (rare triple) stands out because the combination itself is anomalous, even if individual alerts are medium severity.
-- **Join Key(s):** `entity_type + entity_value (typed composite key)`
-- **Lookback:** 24 hours (transform), 60 days (baseline)
-- **Schedule:** Every 1 hour (transform), continuous (`new_terms` rule)
-- **Priority:** P2
+- **Description:** Detect entities whose set of ATT&CK tactics in the current day has not been produced by any entity-day in the environment over the previous 60 days. Most entity-days repeat familiar combinations (Execution with Persistence, for example). A set such as Discovery plus Impact, or Collection plus Stealth plus Exfiltration, stands out because the combination is new for the environment, even when every individual alert is medium or low.
+- **Join Key(s):** `entity_type` + `entity_value`; rarity keyed on the sorted tactic-ID set
+- **Lookback:** 62 days (current and previous day evaluated; 60 days of history)
+- **Schedule:** Every 4 hours
+- **Priority:** P3
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F5`
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
-- **Language:** Multi-component: Elasticsearch Transform + `new_terms` detection rule
+- **Language:** `[ES|QL]` (single query; the transform and scripted-metric design is retired)
+- **Maturity:** DEBMM Tier 3 (novelty). Deterministic. Intended as a building block feeding risk accumulation (CORR-3A) and kill-chain progression (CORR-2A); triage context for [UC-11](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md).
+- **Alert suppression:** per `entity_value` for 24 hours.
+- **Latency SLO:** event to correlation alert under 4 hours (context signal, not a page).
+- **Absorbed:** none.
 
-## Architecture
+## Query
 
-> **Why not a single ES|QL rule?** The original design attempted a `LOOKUP JOIN` on a post-aggregation computed field (`Esql.tactic_combination`), which is not supported in ES|QL. The detection requires two operations that cannot be combined in a single query: (1) aggregate tactics per entity across multiple alerts, and (2) compare the resulting combination against a historical baseline of known combinations. The recommended architecture separates these concerns.
+> Unvalidated design for the 2027 rebuild -- parse and test against your own alert index before production. Thresholds are hypotheses. See the cost note in Strategy before scheduling.
 
+```esql
+FROM .alerts-security.alerts-*
+| WHERE @timestamp > NOW() - 62 DAYS
+    AND kibana.alert.rule.threat.tactic.id IS NOT NULL
+    AND (user.name IS NOT NULL OR host.name IS NOT NULL)
+// Closed alerts are NOT filtered out. A triage agent closing an alert must not hide it from correlation.
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| EVAL
+    entity_type = CASE(user.name IS NOT NULL, "user", "host"),
+    entity_value = CASE(user.name IS NOT NULL, user.name, host.name),
+    entity_ref = CONCAT(entity_type, ":", entity_value),
+    day = DATE_TRUNC(1 day, @timestamp),
+    severity_weight = CASE(
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3,
+        1
+    ),
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0)
+// Pass 1: one row per entity-day with its tactic set (tactic IDs, v19-safe).
+| STATS
+    tactic_ids = VALUES(kibana.alert.rule.threat.tactic.id),
+    day_alerts = COUNT(*),
+    day_closed = SUM(is_closed),
+    day_ai_closed = SUM(is_ai_closed),
+    day_technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    day_first = MIN(@timestamp),
+    day_last = MAX(@timestamp),
+    day_max_sev = MAX(severity_weight),
+    day_rule_ids = VALUES(kibana.alert.rule.rule_id),
+    day_alert_ids = VALUES(kibana.alert.uuid)
+  BY entity_ref, day
+| EVAL
+    tactic_count = MV_COUNT(tactic_ids),
+    combo_key = MV_CONCAT(MV_SORT(tactic_ids), "|"),
+    // Current = today and yesterday; history = the 60 days before that.
+    is_current = CASE(day >= DATE_TRUNC(1 day, NOW()) - 1 day, 1, 0),
+    current_entity = CASE(day >= DATE_TRUNC(1 day, NOW()) - 1 day AND day_alerts >= 3, entity_ref, NULL)
+| EVAL
+    is_history = 1 - is_current,
+    cur_sev = CASE(is_current == 1, day_max_sev, 0),
+    cur_alerts = CASE(is_current == 1, day_alerts, 0),
+    cur_closed = CASE(is_current == 1, day_closed, 0),
+    cur_ai_closed = CASE(is_current == 1, day_ai_closed, 0),
+    cur_technique_ids = CASE(is_current == 1, day_technique_ids, NULL),
+    cur_first = CASE(is_current == 1, day_first, NULL),
+    cur_last = CASE(is_current == 1, day_last, NULL),
+    cur_rule_ids = CASE(is_current == 1, day_rule_ids, NULL),
+    cur_alert_ids = CASE(is_current == 1, day_alert_ids, NULL)
+| WHERE tactic_count >= 2
+// Pass 2: per tactic set, how often did history produce it, and who produced it now.
+| STATS
+    Esql.history_entity_days = SUM(is_history),
+    Esql.current_entities = VALUES(current_entity),
+    Esql.current_entity_count = COUNT_DISTINCT(current_entity),
+    Esql.tactic_count = MAX(tactic_count),
+    Esql.max_severity = MAX(cur_sev),
+    Esql.alert_count = SUM(cur_alerts),
+    Esql.closed_count = SUM(cur_closed),
+    Esql.ai_closed_count = SUM(cur_ai_closed),
+    Esql.rule_ids = VALUES(cur_rule_ids),
+    Esql.technique_ids = VALUES(cur_technique_ids),
+    Esql.first_seen = MIN(cur_first),
+    Esql.last_seen = MAX(cur_last),
+    Esql.alert_ids = VALUES(cur_alert_ids)
+  BY combo_key
+| WHERE Esql.current_entity_count >= 1 AND Esql.history_entity_days == 0
+| EVAL
+    entity_type = "tactic_set",
+    entity_value = combo_key,
+    Esql.tactic_ids = SPLIT(combo_key, "|"),
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
+    Esql.correlation_severity = CASE(
+        Esql.tactic_count >= 3 AND Esql.max_severity >= 15, "high",
+        Esql.tactic_count >= 3, "medium",
+        "low"
+    ),
+    Esql.description = CONCAT(
+        "Tactic set never seen in 60 days: ", combo_key,
+        " | Entities: ", MV_CONCAT(Esql.current_entities, ", "),
+        " | ", TO_STRING(Esql.alert_count), " alerts (", TO_STRING(Esql.closed_count), " closed, ",
+        TO_STRING(Esql.ai_closed_count), " by triage agent)"
+    )
+| SORT Esql.tactic_count DESC, Esql.max_severity DESC
+| LIMIT 50
 ```
-.internal.alerts-security.alerts-default
-           |
-           | Continuous Transform (every 1h)
-           | Computes per-entity tactic combinations
-           v
-transform-tactic-combinations
-  - entity: "john.doe"
-  - tactic_combo_key: "credential-access|execution|impact"
-  - tactic_count: 3
-  - alert_count: 5
-           |
-           | new_terms rule (every 1h, 60d history)
-           | Detects novel tactic_combo_key values
-           v
-Alert: "CORR-6I: Rare Tactic Combination"
-  - building_block_type: "default"
-  - Feeds Tier 4 meta-correlation (CORR-4G)
-```
-
-## Component 1: Destination Index
-
-Create the destination index before starting the transform:
-
-```json
-PUT transform-tactic-combinations
-{
-  "mappings": {
-    "properties": {
-      "entity": { "type": "keyword" },
-      "entity_type": { "type": "keyword" },
-      "alert_count": { "type": "long" },
-      "tactic_count": { "type": "long" },
-      "max_severity_weight": { "type": "long" },
-      "tactic_combinations": {
-        "properties": {
-          "all_tactics": { "type": "keyword" },
-          "tactic_pairs": { "type": "keyword" },
-          "tactic_combo_key": { "type": "keyword" }
-        }
-      },
-      "@timestamp": { "type": "date" }
-    }
-  }
-}
-```
-
-## Component 2: Continuous Transform
-
-The transform aggregates alerts per entity and computes sorted tactic combination strings using `scripted_metric`:
-
-> **// TODO: Update transform to output entity_type alongside entity for typed entity key support.** The current Painless script uses COALESCE-style logic (`u != null ? u : h`) to produce a single `entity` field. To align with the typed entity key pattern used in ES|QL correlation rules, the transform should be updated to emit both `entity_type` ("user" or "host") and `entity_value` fields instead of a single conflated `entity` field.
-
-```json
-PUT _transform/corr-6i-tactic-combinations
-{
-  "source": {
-    "index": [".internal.alerts-security.alerts-default"],
-    "query": {
-      "bool": {
-        "filter": [
-          { "range": { "@timestamp": { "gte": "now-24h" } } },
-          { "term": { "kibana.alert.workflow_status": "open" } },
-          { "exists": { "field": "kibana.alert.rule.threat.tactic.name" } }
-        ]
-      }
-    }
-  },
-  "dest": {
-    "index": "transform-tactic-combinations"
-  },
-  "frequency": "1h",
-  "sync": {
-    "time": {
-      "field": "@timestamp",
-      "delay": "60s"
-    }
-  },
-  "pivot": {
-    "group_by": {
-      "entity": {
-        "terms": {
-          "script": {
-            "source": "def u = doc['user.name'].size() > 0 ? doc['user.name'].value : null; def h = doc['host.name'].size() > 0 ? doc['host.name'].value : null; return u != null ? u : (h != null ? h : 'unknown');",
-            "lang": "painless"
-          }
-        }
-      }
-    },
-    "aggregations": {
-      "alert_count": { "value_count": { "field": "@timestamp" } },
-      "tactic_count": { "cardinality": { "field": "kibana.alert.rule.threat.tactic.name" } },
-      "max_severity_weight": {
-        "max": {
-          "script": {
-            "source": "def sev = doc.containsKey('signal.rule.severity') && doc['signal.rule.severity'].size() > 0 ? doc['signal.rule.severity'].value : 'low'; if (sev == 'critical') return 25; if (sev == 'high') return 15; if (sev == 'medium') return 8; if (sev == 'low') return 3; return 1;"
-          }
-        }
-      },
-      "tactic_combinations": {
-        "scripted_metric": {
-          "init_script": "state.tactics = new HashSet()",
-          "map_script": "if (doc['kibana.alert.rule.threat.tactic.name'].size() > 0) { for (def t : doc['kibana.alert.rule.threat.tactic.name']) { state.tactics.add(t); } }",
-          "combine_script": "return state.tactics.toArray()",
-          "reduce_script": "def all_tactics = new TreeSet(); for (s in states) { for (t in s) { all_tactics.add(t); } } def tactic_list = new ArrayList(all_tactics); def pairs = new ArrayList(); for (int i = 0; i < tactic_list.size(); i++) { for (int j = i + 1; j < tactic_list.size(); j++) { pairs.add(tactic_list.get(i) + '+' + tactic_list.get(j)); } } def result = new HashMap(); result.put('all_tactics', tactic_list); result.put('tactic_pairs', pairs); result.put('tactic_combo_key', String.join('|', tactic_list)); return result;"
-        }
-      }
-    }
-  }
-}
-```
-
-## Component 3: `new_terms` Detection Rule
-
-The detection rule monitors the transform output for never-before-seen tactic combinations:
-
-```json
-POST api/detection_engine/rules
-{
-  "type": "new_terms",
-  "name": "CORR-6I: Rare Tactic Combination",
-  "description": "Detects entities exhibiting MITRE ATT&CK tactic combinations not observed in the past 60 days.",
-  "severity": "medium",
-  "risk_score": 47,
-  "index": ["transform-tactic-combinations"],
-  "new_terms_fields": ["tactic_combinations.tactic_combo_key"],
-  "history_window_start": "now-60d",
-  "query": "tactic_count >= 2 AND alert_count >= 3",
-  "filters": [],
-  "interval": "1h",
-  "from": "now-2h",
-  "language": "kuery",
-  "building_block_type": "default",
-  "tags": ["CORR-6I", "Tier 6", "Novelty", "MITRE ATT&CK"],
-  "threat": [
-    {
-      "framework": "MITRE ATT&CK",
-      "tactic": {
-        "id": "TA0001",
-        "name": "Initial Access",
-        "reference": "https://attack.mitre.org/tactics/TA0001/"
-      },
-      "technique": []
-    }
-  ]
-}
-```
-
-## Simplified Alternative (No `scripted_metric`)
-
-If `scripted_metric` is unavailable (e.g., Elasticsearch Serverless), use a simpler transform that groups by `(entity, tactic)` pairs and a `new_terms` rule with composite fields:
-
-```json
-PUT _transform/corr-6i-entity-tactic-pairs
-{
-  "source": {
-    "index": [".internal.alerts-security.alerts-default"],
-    "query": {
-      "bool": {
-        "filter": [
-          { "range": { "@timestamp": { "gte": "now-24h" } } },
-          { "term": { "kibana.alert.workflow_status": "open" } },
-          { "exists": { "field": "kibana.alert.rule.threat.tactic.name" } }
-        ]
-      }
-    }
-  },
-  "dest": { "index": "transform-entity-tactic-pairs" },
-  "frequency": "1h",
-  "sync": { "time": { "field": "@timestamp", "delay": "60s" } },
-  "pivot": {
-    "group_by": {
-      "entity": {
-        "terms": {
-          "script": {
-            "source": "def u = doc['user.name'].size() > 0 ? doc['user.name'].value : null; def h = doc['host.name'].size() > 0 ? doc['host.name'].value : null; return u != null ? u : (h != null ? h : 'unknown');"
-          }
-        }
-      },
-      "tactic": {
-        "terms": { "field": "kibana.alert.rule.threat.tactic.name" }
-      }
-    },
-    "aggregations": {
-      "alert_count": { "value_count": { "field": "@timestamp" } },
-      "last_seen": { "max": { "field": "@timestamp" } }
-    }
-  }
-}
-```
-
-Then use a `new_terms` rule with `new_terms_fields: ["entity", "tactic"]` to detect when an entity is associated with a tactic for the first time. This detects **new entity-tactic pairs** rather than **new tactic combinations** — a simpler but still valuable signal.
 
 ## Strategy
 
-The primary approach uses an Elasticsearch continuous transform to compute per-entity tactic combination strings (sorted, concatenated) every hour from 24h of alert data. The `scripted_metric` aggregation collects all unique tactics per entity, sorts them alphabetically, and produces both a full combo key (`credential-access|execution|impact`) and individual pairs (`credential-access+execution`). The transform destination index is monitored by an Elastic Security `new_terms` rule with a 60-day history window. When a tactic combination appears that has never been seen in the past 60 days, the rule fires. The `new_terms` engine handles baseline maintenance natively — no external lookup index required.
+**What changed and why.** The previous design used a continuous transform with a Painless `scripted_metric` to build tactic-combination strings, an open TODO about entity typing in that script, and a `new_terms` rule over the transform output. It was the most complex artifact in the catalog. It existed because the author believed ES|QL could not compare a post-aggregation value against history. Two-pass STATS removes that need: pass 1 builds one tactic set per entity-day, pass 2 groups by the set and counts how many historical entity-days produced it. Sets with zero history and at least one current entity fire. There is no transform, no script, no lookup index, and no TODO.
+
+**Keyed on tactic IDs.** `MV_SORT` makes the set key deterministic regardless of alert order. Tactic IDs survive renames, but ATT&CK v19 split Defense Evasion into Stealth (TA0005) and Defense Impairment (TA0112) (STANDARD, 2026-04-28, [MITRE ATT&CK updates](https://attack.mitre.org/resources/updates/updates-april-2026/)). After your rules are re-tagged, sets containing TA0112 will look new for 60 days. Either suppress TA0112-containing sets for 60 days after the re-tag, or accept a burst of low-severity firings and close them in bulk ([UC-36](../../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md)).
+
+**Cost.** This scans 62 days of the alerts index every run. The alerts index is orders of magnitude smaller than raw telemetry, and the query aggregates early, but it is still the most expensive query in Tier 6. Schedule it every 4 hours, not hourly. If 62 days is too large in your environment, either shorten history to 30 days (more false novelty) or precompute pass 1 daily into the entity behavior profile ([concept](../../concepts/entity-behavior-profile.md)) and run pass 2 against it.
+
+**Honest value.** This is a weak, explainable context signal. Agentic operators use ordinary techniques in familiar combinations (OBSERVED, vendor telemetry, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)), so a well-run intrusion may never produce a rare set. The rule earns its place as a building block that raises CORR-3A risk and gives triage a reason to look, not as a page.
 
 ## Severity Logic
 
 | Condition | Severity |
 |-----------|----------|
-| Novel tactic combination with 3+ tactics and high/critical alerts | High (escalated via Tier 4) |
-| Novel tactic combination with 2 tactics | Medium |
-
-> **Note**: The `new_terms` rule fires at medium severity. Severity escalation for high-impact combinations should be handled by Tier 4 rules (CORR-4G: TTP Diversity Score) that consume CORR-6I building block output.
+| New tactic set with 3+ tactics and a high or critical alert | High |
+| New tactic set with 3+ tactics | Medium |
+| New tactic set with 2 tactics | Low |
 
 ## Notes
 
 - **Blind Spots:**
-  - **Limited tactic metadata**: Many detection rules do not have MITRE ATT&CK tactic mappings populated. Alerts without tactic metadata are invisible to this rule.
-  - **Small alert corpus**: In environments with low alert volume, all tactic combinations may appear "rare" because the baseline has insufficient data to establish common patterns. Requires 60+ days of data to build meaningful baselines.
-  - **Multi-valued tactics**: A single alert may map to multiple tactics, creating combinations within a single alert that are not actually distinct attack steps.
+  - **Unmapped rules.** Alerts with no tactic ID are excluded.
+  - **Day boundaries.** Sets are built per calendar day (UTC). A chain that spans midnight splits into two smaller sets; the current window covers today and yesterday, but not the union across them.
+  - **Multi-tactic rules.** A single rule mapped to several tactics creates a set on its own. Pass 1 requires 3+ alerts per entity-day for the current side to reduce this; audit multi-tactic mappings.
+  - **Small or young environments.** With little history, everything is rare. Do not enable before 60 days of mapped alerts exist.
 
 - **False Positives:**
-  - **Purple team exercises**: Red team operators deliberately execute unusual tactic combinations. Mitigation: tag purple team accounts and suppress during exercises.
-  - **Detection rule testing**: Detection engineers testing rules covering unusual tactic combinations. Mitigation: exclude test accounts and lab environments.
-  - **Incomplete tactic mappings**: Rules incorrectly mapped to unusual tactic combinations produce artificial rarity. Mitigation: audit MITRE mappings for accuracy.
+  - **Purple-team and emulation runs.** Mitigation: emulation alerts carry run markers ([validation-harness.md](../../concepts/validation-harness.md)); exclude them by marker, not by account.
+  - **New rule packs and re-tagging.** New mappings create new sets. Mitigation: suppress for 60 days after a bulk mapping change, as for v19 above.
+  - **Detection engineers testing rules.** Mitigation: exclude lab hosts by asset tag.
 
 - **Tuning:**
-  1. The 60-day history window is the recommended minimum. Increase to 90 days if your environment sees seasonal variation in alert patterns.
-  2. Set `alert_count >= 3` in the `new_terms` query filter to avoid flagging entities with too few alerts for meaningful tactic analysis.
-  3. Exclude specific tactic pairs known to co-occur by adding them to the `new_terms` rule's exception list.
-  4. Weight certain tactic pairs higher via Tier 4 rules (Reconnaissance + Impact is more suspicious than Execution + Persistence).
+  1. **History window** (default: 60 days) -- 90 days for seasonal environments, with the cost note above.
+  2. **Rarity threshold** -- `history_entity_days == 0` is strict novelty; `<= 2` gives "rare" at higher volume.
+  3. **Current-side minimum** (default: 3 alerts per entity-day).
+  4. **Schedule** -- every 4 hours; do not go below 1 hour.
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default` (source for transform)
-- **Transform destination index**: `transform-tactic-combinations` (created per Component 1)
-- **Required fields**: `user.name`, `host.name`, `kibana.alert.rule.threat.tactic.name`, `signal.rule.severity`, `kibana.alert.workflow_status`, `@timestamp`
-- **Minimum volume**: 60+ days of alert data with tactic mappings to build a meaningful baseline via `new_terms` history window.
+- **Index**: `.alerts-security.alerts-*`
+- **Required fields**: `user.name`, `host.name`, `kibana.alert.rule.threat.tactic.id`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.rule.rule_id`, `kibana.alert.uuid`, `@timestamp`
+- **Platform**: Elastic 9.x. Uses only long-standing ES|QL commands (STATS, EVAL, MV_SORT, MV_CONCAT, DATE_TRUNC) plus one LOOKUP JOIN (GA in 8.19/9.1). CASE over multivalued columns (`day_rule_ids`, `day_alert_ids`) should pass the values through; verify on your version.
+- **Retention**: 62 days of alerts in the alerts index
+- **Minimum volume**: 60+ days of alerts with tactic mappings
 
 ## Dependencies
 
-- **Required**: Elasticsearch Transform capability (for continuous tactic combination computation)
-- **Required**: `new_terms` rule type (available in Elastic Security 8.6+)
-- **Optional**: MITRE ATT&CK mapping validation for detection rules
+- **Required**: none. Correlation output is excluded by the `Rule Type: Correlation` tag and triage-agent closures by the `ai-triage` workflow tag ([catalog](../correlation-rule-catalog.md) Conventions).
+- **Downstream**: CORR-3A (risk accumulation) and CORR-2A (kill-chain progression, which absorbed the former CORR-4G TTP diversity score) consume this rule's output as a building block.
 
 ## Validation
 
-1. Create the destination index and start the transform
-2. Generate alerts combining Reconnaissance + Impact tactics for the same entity (unusual pairing in most environments)
-3. Wait for the transform to process (up to 1 hour)
-4. Verify the `new_terms` rule fires for the novel tactic combination
-5. Generate alerts combining Execution + Persistence (common pairing) and confirm the rule does NOT fire (assuming this combination exists in the 60-day baseline)
+1. In a lab environment with 60 days of history, generate alerts mapped to Discovery (TA0007) and Impact (TA0040) for test host `WS-FINANCE-04` today, at least 3 alerts in total. Expect a row with `combo_key` `TA0007|TA0040` and the host in `Esql.current_entities`.
+2. Generate alerts for a set that exists in history (for example Execution TA0002 with Persistence TA0003). Expect no row for that set.
+3. Generate only 2 alerts for a new set. Expect no row (current-side minimum).
 
 ## Elastic Comparison
 
-Elastic does not ship a tactic-combination rarity rule. Elastic's MITRE ATT&CK coverage dashboard shows tactic distribution but does not flag unusual combinations. The `new_terms` rule type can detect new individual field values but requires the transform pre-processing step to reason about cross-alert tactic combinations per entity. CORR-6I provides a unique capability to detect attack patterns that are novel at the tactic-sequence level.
+Elastic's `new_terms` rule type detects new values or value pairs of indexed fields, but a tactic set per entity is computed across many alerts and is not an indexed field, which is why the old design needed a transform. Elastic's ATT&CK coverage views show distribution, not novelty. CORR-6I computes set rarity in one ES|QL query.
+
+## Changelog
+
+Changelog: 2026-12-30 -- Replaced the transform, Painless scripted metric (and its open TODO), and `new_terms` design with a single two-pass ES|QL query; keyed on tactic IDs with a v19 re-baseline note; closed alerts counted; schedule moved to 4 hours with a cost note; priority set to P3 as a building block; downstream reference moved from deleted CORR-4G to CORR-2A; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions: correlation output excluded by the `Rule Type: Correlation` tag, triage-agent closures identified by the `ai-triage` workflow tag, one identity alias lookup (`lookup-identity-alias`), pipe-delimited ID tokens, standard metadata lines.

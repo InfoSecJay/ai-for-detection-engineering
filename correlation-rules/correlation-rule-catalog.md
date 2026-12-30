@@ -1,656 +1,391 @@
-# Enterprise Correlation Rule Catalog
+# Correlation Rule Catalog (2027)
+
+> **Status: unvalidated design.** Every ES|QL query in this catalog is a design that has not been executed against a live stack. Parse and test each one against your own alert index before production, and treat every threshold as a hypothesis until it is re-baselined on your data. Thresholds for machine-speed windows have no tuned public baseline yet (PRACTITIONER-OPINION, research gap noted 2026-12-30).
 
 ## Purpose
 
-This catalog contains 55 production-ready ES|QL correlation rules for Elastic Security. Each rule aggregates, correlates, and risk-scores alerts from `.internal.alerts-security.alerts-default` — the Kibana security alerts index — to surface multi-signal attack patterns that no single detection rule can identify on its own.
+This catalog holds 40 deterministic correlation rules for Elastic Security, the reference SIEM in this repo. Each rule queries the security alerts index (`.alerts-security.alerts-*`) or, for a small set of base detections, raw events, and turns many individually weak alerts into one entity-scoped signal. Design principles live in [Alert Correlation Patterns](../concepts/alert-correlation-patterns.md); this file is the index, the conventions every rule follows, the lookup inventory, and the build order.
 
-**Why correlation rules matter**: Individual detection rules fire on individual events. An attacker's kill chain spans multiple events across multiple data sources. A single "Suspicious PowerShell Download Cradle" alert is noise. That same alert combined with an Okta impossible-travel alert and a firewall C2-beaconing alert for the same user within four hours is an incident. Correlation rules bridge that gap.
+**These rules are not AI.** Correlating alerts by a shared entity inside a window is a query problem. AI sits on top: [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) narrates and reconstructs a correlated cluster, [UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md) triages it, and [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md) takes the cluster as the unit of response. One honest amendment for 2027: vendors now ship model calls inside rule logic (for example, Elastic prebuilt rules built on ES|QL `COMPLETION`, such as "LLM-Based Attack Chain Triage by Host"; OBSERVED, public rule corpus snapshot 2026-12-30, per the security-detections index). That is a gated Tier 3 pattern defined in [UC-39](../use-cases/rule-content-engineering/39-llm-in-the-rule.md): deterministic prefilter, model on the residual only, logged verdict, eval set, cost cap. No rule in this catalog calls a model.
 
-**What these rules are NOT**: These are not AI. They are deterministic SIEM queries. Correlating alerts by shared entities (same user, same host, same IP) within a time window is a query problem — not an AI problem. AI adds value downstream: generating narrative summaries of correlated clusters, reasoning about whether a cluster is malicious or benign, and synthesizing investigation context. This catalog handles the correlation. The AI use cases in this repository (UC-11, UC-12, UC-14) operate on the output of these rules.
+**Why 2027 needed a rebuild.** The late-2026 agentic intrusions were piles of low and medium alerts that only correlation exposed. In the CyberStrikeAI intrusion one server used 8 identities across 4 cloud accounts over 16 days, all 78 alerts were medium or low, only source-IP correlation tied them together, and the operator returned after a 14-day gap (OBSERVED, AI role inferred, 2026-11-13, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)). Elastic counted more than 15,000 behavior alerts from 4 suspected agentic sessions, peaking around 33 alerts per minute (OBSERVED, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). Three things follow: correlation must read alerts a triage agent already closed, windows must be both faster (tempo) and longer (returns), and the agent plane itself needs correlation.
 
-**Platform**: Elastic Security 8.x+ with ES|QL support.
+**Platform floor.** Elastic 9.x. `LOOKUP JOIN` and lookup index mode are GA from 8.19/9.1 (tech preview 8.18) ([Elastic](https://www.elastic.co/blog/esql-lookup-join-elasticsearch)). The catalog uses single-field joins only. Anything newer -- multi-field joins, `INLINE STATS`, `CHANGE_POINT`, `FORK`, `COMPLETION`, FROM subqueries -- is not required by any rule; where a rule mentions one as an option, verify against release notes.
+
+**Placement on the maturity model.** Catalog tiers map to DEBMM tiers as set in the [2027 maturity model](../maturity-model/README.md): Tier 1 entity-centric and Tier 3 risk accumulation at DEBMM Tier 1; Tier 2 kill-chain and Tier 5 domain-specific at DEBMM Tier 2; Tier 4 meta-correlation, Tier 6 novelty, Tier 7 agentic tempo, and Tier 8 agent plane at DEBMM Tier 3. CORR-3B's 30-day return path is a Tier 3 behavior inside a Tier 1 rule.
 
 ---
-
-> **ATT&CK v19 note (added September 2026).** ATT&CK v19 (2026-04-28) split Defense Evasion into Stealth (TA0005) and Defense Impairment (TA0112). Tier 2 rules that count distinct tactics (CORR-2A, CORR-2H, CORR-4G) will count differently once rules are re-tagged; re-baseline their thresholds as part of [UC-36](../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md) rather than letting the fire rate drift. The entity resolution prerequisite for the cross-domain rules is now a full use case, [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md), and the per-entity precompute that Tier 3 feeds is [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md). Agent identities (Entra Agent ID, Okta agent identities, Bedrock agent roles, MCP clients) belong in the typed entity key as `identity_class: agent`; a Tier 7 for agent telemetry correlation remains future work.
 
 ## Catalog Structure
 
 ```
 correlation-rules/
-├── correlation-rule-catalog.md          ← this file (overview + conventions + deployment guide)
-├── cross-rule-deduplication.md          ← spec for consolidating overlapping rule fires
-├── identity-resolution-pattern.md       ← reference design for cross-domain identity normalization
-├── tier1-entity-centric/                ← 8 rules (CORR-1A through CORR-1H)
-├── tier2-kill-chain-behavioral/         ← 10 rules (CORR-2A through CORR-2J)
-├── tier3-risk-accumulation/             ← 5 rules (CORR-3A through CORR-3E)
-├── tier4-meta-correlation/              ← 7 rules (CORR-4A through CORR-4G)
-├── tier5-domain-specific/               ← 15 rules (CORR-5A through CORR-5O)
-└── tier6-novelty-anomaly/               ← 10 rules (CORR-6A through CORR-6J)
+  correlation-rule-catalog.md        this file: index, conventions, lookups, build order
+  cross-rule-deduplication.md        how overlapping fires become clusters (and how to grade them)
+  identity-resolution-pattern.md     the identity alias lookup every identity-keyed rule joins
+  tier1-entity-centric/              5 rules  (1A, 1B, 1C, 1F, 1H)
+  tier2-kill-chain-behavioral/       9 rules  (2A-2I)
+  tier3-risk-accumulation/           4 rules  (3A, 3B, 3C, 3E)
+  tier4-meta-correlation/            2 rules  (4A, 4B)
+  tier5-domain-specific/             4 rules  (5B, 5E, 5K, 5O)
+  tier6-novelty-anomaly/             5 rules  (6A, 6B, 6D, 6E, 6I)
+  tier7-agentic-tempo/               6 rules  (7A-7F)
+  tier8-agent-plane/                 5 rules  (8A-8E)
 ```
 
-Each rule is a standalone markdown file following Elastic's hunting rule documentation format: Metadata, Query, Strategy, Severity Logic, Notes, Data Requirements, Dependencies, Validation, and Elastic Comparison.
+Rule IDs are never reused. Each rule file keeps the same sections: Metadata, Query, Strategy, Severity Logic, Notes, Data Requirements, Dependencies, Validation, and (for most) Elastic Comparison and Changelog. Families (F1-F8) group rules by the question they answer and cut across the folder tiers.
+
+| Family | Question | Rules |
+|---|---|---|
+| F1 Entity correlation | Is this entity active across several domains? | 1A, 1B, 1C, 1F |
+| F2 Identity and NHI | Is an identity, human or not, being abused? | 1H, 2B, 5B, 6D |
+| F3 Chains | Is an entity moving through attack stages? | 2A, 2C-2I, 5E, 5K, 5O |
+| F4 Risk accumulation | Has risk built up over hours or weeks? | 3A, 3B, 3C, 3E |
+| F5 Novelty | Is this new for this entity or environment? | 6A, 6B, 6E, 6I |
+| F6 Campaign | Are several entities part of one operation? | 4A, 4B |
+| F7 Agentic operator tempo | Is activity running at machine tempo or returning after a gap? | 7A-7F |
+| F8 Agent plane | Did a risky outcome happen under an AI agent, its config, or its credentials? | 8A-8E |
 
 ---
 
 ## Rule Index
 
-### Tier 1: Entity-Centric Correlation (8 rules)
+Window is the main lookback; variants are listed in each file. DEBMM is the tier the rule is placed at.
 
-Correlates alerts sharing the same entity (user, host, IP, hash) across multiple detection domains within a time window.
+### Tier 1: Entity-Centric Correlation (5 rules)
 
-| Rule ID | Name | Join Key | Lookback | Priority |
-|---------|------|----------|----------|----------|
-| [CORR-1A](tier1-entity-centric/corr_1a_multi_domain_alert_correlation_by_user.md) | Multi-Domain Alert Correlation by User | `user.name` | 4h | P1 |
-| [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) | Multi-Domain Alert Correlation by Host | `host.name` | 4h | P1 |
-| [CORR-1C](tier1-entity-centric/corr_1c_multi_domain_alert_correlation_by_source_ip.md) | Multi-Domain Alert Correlation by Source IP | `source.ip` | 4h | P2 |
-| [CORR-1D](tier1-entity-centric/corr_1d_multi_domain_alert_correlation_by_destination_ip.md) | Multi-Domain Alert Correlation by Destination IP | `destination.ip` | 4h | P2 |
-| [CORR-1E](tier1-entity-centric/corr_1e_multi_domain_alert_correlation_by_process_hash.md) | Multi-Domain Alert Correlation by Process Hash | `process.hash.sha256` | 24h | P2 |
-| [CORR-1F](tier1-entity-centric/corr_1f_multi_domain_alert_correlation_by_cloud_resource.md) | Multi-Domain Alert Correlation by Cloud Resource | `cloud.instance.id` | 4h | P2 |
-| [CORR-1G](tier1-entity-centric/corr_1g_multi_domain_alert_correlation_by_email_address.md) | Multi-Domain Alert Correlation by Email Address | `user.email` | 24h | P3 |
-| [CORR-1H](tier1-entity-centric/corr_1h_service_account_anomaly_correlation.md) | Service Account Anomaly Correlation | `user.name` (svc) | 4h | P2 |
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-1A](tier1-entity-centric/corr_1a_multi_domain_alert_correlation_by_user.md) | Multi-Domain Alert Correlation by User | A human principal alerting in 2+ domains; email-only alerts resolve through the recipient alias | canonical principal | 4h | 1 |
+| [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) | Multi-Domain Alert Correlation by Host | A host alerting in 2+ domains, with domain-pair boosters (endpoint plus network, DNS, NDR, firewall) | `host.name` or IP-resolved host | 4h | 1 |
+| [CORR-1C](tier1-entity-centric/corr_1c_multi_domain_alert_correlation_by_source_ip.md) | Multi-Domain Alert Correlation by Source IP | An external source in 2+ domains, or touching 3+ identities or 2+ cloud accounts | external `source.ip` (+ ASN) | 4h | 1 |
+| [CORR-1F](tier1-entity-centric/corr_1f_multi_domain_alert_correlation_by_cloud_resource.md) | Multi-Domain Alert Correlation by Cloud Resource | A VM, pod, or Kubernetes service account alerting in 2+ domains or across accounts | workload key | 4h | 1 |
+| [CORR-1H](tier1-entity-centric/corr_1h_service_account_anomaly_correlation.md) | Non-Human Identity and Agent Correlation | A service, workload, machine, or agent identity alerting outside its expected domains | canonical principal, `identity_class` | 4h | 1 |
 
-### Tier 2: Kill Chain and Behavioral Correlation (10 rules)
+### Tier 2: Kill Chain and Behavioral Correlation (9 rules)
 
-Detects multi-stage attack patterns by correlating alerts that follow known kill chain progressions or behavioral attack sequences.
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-2A](tier2-kill-chain-behavioral/corr_2a_kill_chain_progression_by_host.md) | Kill Chain Progression by Host | Alerts spanning early, mid, and late stages by tactic ID; variants for 4+ tactics in 24h and 3+ endpoint techniques in 2h | `host.name` | 4h (24h, 2h variants) | 2 |
+| [CORR-2B](tier2-kill-chain-behavioral/corr_2b_identity_to_endpoint_escalation_chain.md) | Identity-to-Endpoint Escalation Chain | Identity-stage alert (sign-in, MFA, token replay, VPN) followed by endpoint or lateral-movement alerts | canonical principal | 4h | 2 |
+| [CORR-2C](tier2-kill-chain-behavioral/corr_2c_lateral_movement_spread.md) | Lateral Movement Spread | One principal alerting on 3+ hosts; 7-day low-and-slow variant | canonical principal | 4h (7d variant) | 2 |
+| [CORR-2D](tier2-kill-chain-behavioral/corr_2d_privilege_escalation_chain.md) | Privilege Escalation Chain | An elevation-technique alert after earlier activity, optionally followed by techniques that need elevation | canonical principal | 4h | 2 |
+| [CORR-2E](tier2-kill-chain-behavioral/corr_2e_data_staging_and_exfiltration_sequence.md) | Data Staging and Exfiltration Sequence | 2 of 3 data-theft stages (collection, staging, exfiltration) by technique ID | `host.name` | 6h | 2 |
+| [CORR-2F](tier2-kill-chain-behavioral/corr_2f_initial_access_to_execution_pipeline.md) | Initial Access to Execution Pipeline | Initial access followed by execution, with exposure and KEV context | `host.name` | 2h | 2 |
+| [CORR-2G](tier2-kill-chain-behavioral/corr_2g_credential_access_escalation.md) | Credential Access Escalation | 2+ distinct credential-access technique classes on one host | `host.name` | 4h | 2 |
+| [CORR-2H](tier2-kill-chain-behavioral/corr_2h_defense_evasion_cluster.md) | Defense Impairment and Stealth Cluster | 3+ evasion classes, or defense impairment plus any stealth technique (v19-safe) | `host.name` | 1h | 2 |
+| [CORR-2I](tier2-kill-chain-behavioral/corr_2i_cloud_persistence_chain.md) | Cloud Control-Plane Attack Chain | 2+ control-plane stages: access, discovery, IAM change, secrets and remote execution, persistence, storage | canonical principal, `cloud.account.id` | 6h | 2 |
 
-| Rule ID | Name | Pattern | Lookback | Priority |
-|---------|------|---------|----------|----------|
-| [CORR-2A](tier2-kill-chain-behavioral/corr_2a_kill_chain_progression_by_host.md) | Kill Chain Progression by Host | Early → Mid → Late tactic scoring | 4h | P1 |
-| [CORR-2B](tier2-kill-chain-behavioral/corr_2b_identity_to_endpoint_escalation_chain.md) | Identity-to-Endpoint Escalation Chain | Identity anomaly → endpoint alert | 4h | P1 |
-| [CORR-2C](tier2-kill-chain-behavioral/corr_2c_lateral_movement_spread.md) | Lateral Movement Spread | Same user on 3+ hosts | 4h | P2 |
-| [CORR-2D](tier2-kill-chain-behavioral/corr_2d_privilege_escalation_chain.md) | Privilege Escalation Chain | Low-priv → admin activity | 4h | P1 |
-| [CORR-2E](tier2-kill-chain-behavioral/corr_2e_data_staging_and_exfiltration_sequence.md) | Data Staging and Exfiltration Sequence | Collection → staging → exfil | 6h | P1 |
-| [CORR-2F](tier2-kill-chain-behavioral/corr_2f_initial_access_to_execution_pipeline.md) | Initial Access to Execution Pipeline | Initial access → execution | 2h | P1 |
-| [CORR-2G](tier2-kill-chain-behavioral/corr_2g_credential_access_escalation.md) | Credential Access Escalation | Multiple credential techniques | 4h | P2 |
-| [CORR-2H](tier2-kill-chain-behavioral/corr_2h_defense_evasion_cluster.md) | Defense Evasion Cluster | 3+ evasion techniques | 1h | P2 |
-| [CORR-2I](tier2-kill-chain-behavioral/corr_2i_cloud_persistence_chain.md) | Cloud Persistence Chain | Auth → IAM change → resource mod | 6h | P2 |
-| [CORR-2J](tier2-kill-chain-behavioral/corr_2j_network_beaconing_with_endpoint_activity.md) | Network Beaconing with Endpoint Activity | Network + endpoint alerts | 4h | P2 |
+### Tier 3: Risk Accumulation (4 rules)
 
-### Tier 3: Risk Accumulation (5 rules)
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-3A](tier3-risk-accumulation/corr_3a_24_hour_entity_risk_score.md) | 24-Hour Entity Risk Score | Rolling severity-weighted risk with criticality and privilege; low-severity cluster path | principal (A), host (B) | 24h | 1 |
+| [CORR-3B](tier3-risk-accumulation/corr_3b_7_day_entity_risk_accumulation.md) | Multi-Day Entity Risk Accumulation (7 to 30 Days) | Sustained 7-day risk, slow 30-day risk, and a dormant-return path | principal (A), host (B) | 30d | 1 (30-day path: 3) |
+| [CORR-3C](tier3-risk-accumulation/corr_3c_risk_velocity_spike.md) | Risk Velocity and Volume Anomaly | Current 4h risk or alert count far above the entity's own baseline | principal (A), host (B) | 4h vs baseline | 1 |
+| [CORR-3E](tier3-risk-accumulation/corr_3e_critical_asset_risk_threshold.md) | Critical Asset Risk Threshold | Lower thresholds for Tier 0 hosts, AI gateways, MCP servers, and critical identities | principal (A), host (B) | 24h | 1 |
 
-Implements risk-based alerting (RBA) by continuously scoring entities based on their alert history. The Elastic equivalent of Splunk's Risk-Based Alerting.
+### Tier 4: Meta-Correlation (2 rules)
 
-| Rule ID | Name | Window | Priority |
-|---------|------|--------|----------|
-| [CORR-3A](tier3-risk-accumulation/corr_3a_24_hour_entity_risk_score.md) | 24-Hour Entity Risk Score | 24h rolling | P1 |
-| [CORR-3B](tier3-risk-accumulation/corr_3b_7_day_entity_risk_accumulation.md) | 7-Day Entity Risk Accumulation | 7d rolling | P2 |
-| [CORR-3C](tier3-risk-accumulation/corr_3c_risk_velocity_spike.md) | Risk Velocity Spike | 4h vs baseline | P1 |
-| [CORR-3D](tier3-risk-accumulation/corr_3d_peer_group_risk_deviation.md) | Peer Group Risk Deviation | 24h vs peer group | P2 |
-| [CORR-3E](tier3-risk-accumulation/corr_3e_critical_asset_risk_threshold.md) | Critical Asset Risk Threshold | 24h, lower threshold | P1 |
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-4A](tier4-meta-correlation/corr_4a_campaign_detection.md) | Campaign Detection | One typed indicator (hash, destination, external source, DNS, URL) across 3+ entities or 2+ tenants | typed `shared_ioc` | 24h | 3 |
+| [CORR-4B](tier4-meta-correlation/corr_4b_coordinated_activity_detection.md) | Coordinated Activity Detection | 3+ entities on 3+ hosts hitting the same tactic in one bucket; 1-minute swarm variant | tactic ID + time bucket | 1h | 3 |
 
-### Tier 4: Meta-Correlation (7 rules)
+### Tier 5: Domain-Specific Correlation (4 rules)
 
-Correlates correlations — detects campaigns, coordinated attacks, and rule behavior anomalies by operating on the output of Tiers 1-3.
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-5B](tier5-domain-specific/corr_5b_identity_brute_force_to_success.md) | Credential Attack to Session | Spraying, MFA fatigue, AiTM, device-code or cookie theft followed by a session for that identity | canonical principal | 4h | 2 |
+| [CORR-5E](tier5-domain-specific/corr_5e_email_phishing_to_endpoint_execution.md) | Email Phishing to Endpoint Execution | Email alert followed by endpoint execution (including paste-and-run) or an AI-assistant action for the same person | canonical principal | 4h | 2 |
+| [CORR-5K](tier5-domain-specific/corr_5k_container_escape_chain.md) | Container and Kubernetes Workload Compromise Chain | Pod execution, then credential harvesting, then expansion or escape | cluster/namespace | 4h | 2 |
+| [CORR-5O](tier5-domain-specific/corr_5o_web_server_attack_chain.md) | Internet-Facing Asset Exploit-to-Post-Exploit Chain | Post-exploit behavior on an internet-facing asset, with or without a preceding exploit or scan | asset key | 24h | 2 |
 
-| Rule ID | Name | Pattern | Priority |
-|---------|------|---------|----------|
-| [CORR-4A](tier4-meta-correlation/corr_4a_campaign_detection.md) | Campaign Detection | Shared IOCs across entities | P1 |
-| [CORR-4B](tier4-meta-correlation/corr_4b_coordinated_activity_detection.md) | Coordinated Activity Detection | Same TTP, tight window, multiple entities | P1 |
-| [CORR-4C](tier4-meta-correlation/corr_4c_repeated_low_severity_cluster.md) | Repeated Low-Severity Cluster | Building block accumulation | P2 |
-| [CORR-4D](tier4-meta-correlation/corr_4d_alert_surge_by_rule.md) | Alert Surge by Rule | Rule firing rate anomaly | P2 |
-| [CORR-4E](tier4-meta-correlation/corr_4e_silent_rule_reactivation.md) | Silent Rule Reactivation | Rule breaks silence after 30+ days | P2 |
-| [CORR-4F](tier4-meta-correlation/corr_4f_cross_tenant_correlation.md) | Cross-Tenant Correlation | Same IOC across tenants | P2 |
-| [CORR-4G](tier4-meta-correlation/corr_4g_ttp_diversity_score.md) | TTP Diversity Score | 4+ unique tactics per entity | P2 |
+### Tier 6: Novelty and Anomaly Detection (5 rules)
 
-### Tier 5: Domain-Specific Correlation (15 rules)
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-6A](tier6-novelty-anomaly/corr_6a_first_time_rule_trigger_for_entity.md) | First-Time Rule Trigger or Domain for Entity | An established entity hitting a rule or a domain it has never hit, risk-weighted | typed entity | 24h (90d history) | 3 |
+| [CORR-6B](tier6-novelty-anomaly/corr_6b_new_source_country_alert_cluster.md) | New Source Country Alert Cluster | Alerts from a country outside the identity's baseline, egress ASNs removed; multi-country booster | canonical principal | 24h | 3 |
+| [CORR-6D](tier6-novelty-anomaly/corr_6d_dormant_account_activation.md) | Dormant Account and Credential Activation | Alerts involving an account or long-lived key inactive for 90+ days | principal or credential ID | 24h | 3 |
+| [CORR-6E](tier6-novelty-anomaly/corr_6e_new_process_host_combination.md) | New Process-Host Combination | Alerting process never seen on that host by identity (name plus signer) or hash | `host.name` | 24h (30d+ baseline) | 3 |
+| [CORR-6I](tier6-novelty-anomaly/corr_6i_rare_tactic_combination.md) | Rare Tactic Combination | A tactic-ID set no entity-day produced in 60 days | sorted tactic set | 62d | 3 |
 
-Leverages domain-specific knowledge about how attacks manifest within and across particular technology stacks.
+### Tier 7: Agentic Operator Tempo (6 rules)
 
-| Rule ID | Name | Domain(s) | Priority |
-|---------|------|-----------|----------|
-| [CORR-5A](tier5-domain-specific/corr_5a_endpoint_multi_technique_attack.md) | Endpoint Multi-Technique Attack | Endpoint | P1 |
-| [CORR-5B](tier5-domain-specific/corr_5b_identity_brute_force_to_success.md) | Identity Brute Force to Success | Identity | P1 |
-| [CORR-5C](tier5-domain-specific/corr_5c_cloud_iam_abuse_chain.md) | Cloud IAM Abuse Chain | Cloud | P1 |
-| [CORR-5D](tier5-domain-specific/corr_5d_network_scan_to_exploit_sequence.md) | Network Scan-to-Exploit Sequence | Network FW + NDR | P2 |
-| [CORR-5E](tier5-domain-specific/corr_5e_email_phishing_to_endpoint_execution.md) | Email Phishing to Endpoint Execution | Email + Endpoint | P1 |
-| [CORR-5F](tier5-domain-specific/corr_5f_dns_tunneling_with_endpoint_beacon.md) | DNS Tunneling with Endpoint Beacon | DNS + Endpoint | P2 |
-| [CORR-5G](tier5-domain-specific/corr_5g_proxy_policy_violation_cluster.md) | Proxy Policy Violation Cluster | Proxy | P3 |
-| [CORR-5H](tier5-domain-specific/corr_5h_vpn_anomaly_chain.md) | VPN Anomaly Chain | Identity + Network | P2 |
-| [CORR-5I](tier5-domain-specific/corr_5i_cloud_storage_exfiltration.md) | Cloud Storage Exfiltration | Cloud + Network | P1 |
-| [CORR-5J](tier5-domain-specific/corr_5j_saas_impossible_travel.md) | SaaS Impossible Travel | Identity (geo) | P2 |
-| [CORR-5K](tier5-domain-specific/corr_5k_container_escape_chain.md) | Container Escape Chain | Container | P2 |
-| [CORR-5L](tier5-domain-specific/corr_5l_insider_threat_risk_composite.md) | Insider Threat Risk Composite | Cross-domain | P2 |
-| [CORR-5M](tier5-domain-specific/corr_5m_ndr_alert_with_endpoint_corroboration.md) | NDR Alert with Endpoint Corroboration | NDR + Endpoint | P2 |
-| [CORR-5N](tier5-domain-specific/corr_5n_firewall_deny_surge_with_internal_alert.md) | Firewall Deny Surge with Internal Alert | FW + Endpoint | P2 |
-| [CORR-5O](tier5-domain-specific/corr_5o_web_server_attack_chain.md) | Web Server Attack Chain | WAF + Endpoint | P2 |
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-7A](tier7-agentic-tempo/corr_7a_host_alert_burst.md) | Host Alert Burst | Many distinct rules on one host within minutes; 1-minute schedule | `host.name` | 15m | 3 |
+| [CORR-7B](tier7-agentic-tempo/corr_7b_intent_marker_recurrence.md) | Intent Marker Recurrence Across Alerts | Numbered intent IDs and echo banners recurring across 3+ rules on a host (fingerprint with a review date) | `host.name`, intent ID | 60m | 3 |
+| [CORR-7C](tier7-agentic-tempo/corr_7c_cloud_api_burst_by_principal.md) | Cloud API Burst and Bulk Read by Principal | Base detection: bulk user-data reads or sub-minute bursts of distinct read APIs by one principal | cloud principal | 10m | 3 |
+| [CORR-7D](tier7-agentic-tempo/corr_7d_multi_identity_single_source.md) | Multiple Identities From a Single Source | Base detection: 3+ identities checking caller identity or signing in from one IP or ASN | `source.ip` / ASN | 10m | 3 |
+| [CORR-7E](tier7-agentic-tempo/corr_7e_short_lived_service_account_churn.md) | Short-Lived Service Account Churn | Base detection: repeated create-and-delete of service accounts, users, or keys (burn and rotate) | creator principal | 7d | 3 |
+| [CORR-7F](tier7-agentic-tempo/corr_7f_dormant_source_return.md) | Dormant Source Return (Adaptive Window) | A previously alerted source returning after a gap longer than its own earlier activity | `source.ip` (identity variant) | 30d | 3 |
 
-### Tier 6: Novelty and Anomaly Detection (10 rules)
+### Tier 8: Agent Plane (5 rules)
 
-Detects "first-time" and "never-before-seen" patterns by comparing current alerts against historical baselines. Requires 30+ days of baseline data.
-
-| Rule ID | Name | Pattern | Priority |
-|---------|------|---------|----------|
-| [CORR-6A](tier6-novelty-anomaly/corr_6a_first_time_rule_trigger_for_entity.md) | First-Time Rule Trigger for Entity | Never-seen rule/entity pair | P2 |
-| [CORR-6B](tier6-novelty-anomaly/corr_6b_new_source_country_alert_cluster.md) | New Source Country Alert Cluster | Unexpected geo + alerts | P2 |
-| [CORR-6C](tier6-novelty-anomaly/corr_6c_off_hours_activity_correlation.md) | Off-Hours Activity Correlation | Outside business hours | P2 |
-| [CORR-6D](tier6-novelty-anomaly/corr_6d_dormant_account_activation.md) | Dormant Account Activation | Inactive 90+ days | P2 |
-| [CORR-6E](tier6-novelty-anomaly/corr_6e_new_process_host_combination.md) | New Process-Host Combination | Novel binary on host | P2 |
-| [CORR-6F](tier6-novelty-anomaly/corr_6f_unusual_port_usage_cluster.md) | Unusual Port Usage Cluster | Non-standard ports | P3 |
-| [CORR-6G](tier6-novelty-anomaly/corr_6g_alert_pattern_shift_detection.md) | Alert Pattern Shift Detection | Rule behavior change | P3 |
-| [CORR-6H](tier6-novelty-anomaly/corr_6h_first_time_cross_domain_link.md) | First-Time Cross-Domain Link | Entity in new domain | P2 |
-| [CORR-6I](tier6-novelty-anomaly/corr_6i_rare_tactic_combination.md) | Rare Tactic Combination | Unusual MITRE pairing | P2 |
-| [CORR-6J](tier6-novelty-anomaly/corr_6j_anomalous_alert_volume_by_entity.md) | Anomalous Alert Volume by Entity | Volume z-score spike | P2 |
+| ID | Rule | Purpose | Key entity | Window | DEBMM |
+|---|---|---|---|---|---|
+| [CORR-8A](tier8-agent-plane/corr_8a_risky_outcome_under_agent_ancestry.md) | Risky Outcome Under AI-Agent Ancestry | Credential, persistence, tunnel, C2, or exfil outcomes under an agent process tree; never auto-close on a trusted parent | `host.name`, `user.name` | 1h | 3 |
+| [CORR-8B](tier8-agent-plane/corr_8b_agent_config_change_then_execution.md) | Agent Configuration Change Followed by Execution or Egress | Unsanctioned write to agent config, hooks, MCP lists, or skills, then agent-descendant execution or egress | `host.id`, `user.name` | 2h (7d variant) | 3 |
+| [CORR-8C](tier8-agent-plane/corr_8c_ai_cli_permission_bypass_secret_access.md) | AI CLI Permission Bypass With Secret Access | Base detection: AI CLI with a permission-bypass flag from a non-interactive parent, then secret reads or staging | `host.id`, `user.name` | 15m | 3 |
+| [CORR-8D](tier8-agent-plane/corr_8d_ai_credential_theft_to_model_abuse.md) | AI Credential Theft to Anomalous Model Usage | Layer 1 usage anomaly; Layer 2 joins it to an earlier AI-credential exposure (LLMjacking) | credential owner | 1h / 72h | 3 |
+| [CORR-8E](tier8-agent-plane/corr_8e_agent_tool_call_rate_deviation.md) | Agent Tool-Call Rate Deviation With Corroboration | Layer 1 MCP or agent tool-call deviation; Layer 2 fires only with an independent corroborating alert | MCP server and user; host or user | 1h / 2h | 3 |
 
 ---
 
-## ES|QL Conventions
+## Conventions
 
-All rules in this catalog share these conventions. See individual rule files for the complete queries.
+Three writers built this catalog with three conventions. These are the harmonized decisions; every rule file, [cross-rule-deduplication.md](cross-rule-deduplication.md), [identity-resolution-pattern.md](identity-resolution-pattern.md), and the snippets in the [reference architecture](../maturity-model/reference-architecture.md) follow them.
 
-### Namespace Convention
+### 1. Input: every alert, every status
 
-All computed fields use the `Esql.` prefix to distinguish them from source ECS fields:
-
-```
-Esql.risk_score          — computed risk score
-Esql.domain_count        — count of distinct detection domains
-Esql.alert_count         — count of correlated alerts
-Esql.correlation_severity — dynamically computed severity
-```
-
-### Alert Field Paths
-
-These rules query Elastic Security alerts from `.internal.alerts-security.alerts-default`. The key alert fields used throughout the catalog:
-
-| Field | Purpose | Notes |
-|-------|---------|-------|
-| `signal.rule.severity` | Alert severity assigned by the detection rule | Legacy field path (pre-8.x). Still populated in 8.x+ for backward compatibility. The modern equivalent is `kibana.alert.severity`. Both work. |
-| `kibana.alert.rule.threat.tactic.name` | MITRE ATT&CK tactic name | Canonical path in the alert document schema. |
-| `kibana.alert.rule.threat.technique.name` | MITRE ATT&CK technique name | Canonical path in the alert document schema. |
-| `kibana.alert.rule.building_block_type` | Building block indicator | Value `"default"` identifies building block alerts. |
-| `kibana.alert.rule.name` | Detection rule name | Used for rule diversity counting and meta-correlation. |
-| `kibana.alert.workflow_status` | Alert triage status | `"open"`, `"acknowledged"`, `"closed"`. Rules filter on `"open"`. |
-| `event.dataset` | Data source identifier | Used for domain categorization. ECS standard field. |
-
-> **Environment adaptation**: If your environment uses different field paths (e.g., custom alert index mappings, `kibana.alert.severity` instead of `signal.rule.severity`), update the field references in the query templates. The detection logic is field-path-agnostic — only the references need to change. Run `FROM .internal.alerts-security.alerts-default | KEEP signal.rule.severity, kibana.alert.severity | LIMIT 5` to verify which fields are populated in your environment.
-
-### Severity Risk Weights
+Correlation rules read all alerts in the window regardless of `kibana.alert.workflow_status`. No rule filters to `open`. Closed alerts contribute at half weight (`status_factor` 0.5); building block alerts at 0.3 (`bbr_factor`). Reason: once a triage agent ([UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md)) or a platform alert-filtering workflow closes low-severity alerts, an open-only filter starves correlation of exactly the alerts that exposed the 2026 agentic intrusions.
 
 ```esql
 severity_weight = CASE(
-    signal.rule.severity == "critical", 25,
-    signal.rule.severity == "high", 15,
-    signal.rule.severity == "medium", 8,
-    signal.rule.severity == "low", 3,
-    1
-)
+    kibana.alert.severity == "critical", 25,
+    kibana.alert.severity == "high", 15,
+    kibana.alert.severity == "medium", 8,
+    kibana.alert.severity == "low", 3, 1),
+bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
+status_factor = CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+alert_risk = severity_weight * bbr_factor * status_factor
 ```
 
-These weights are calibrated so that a single critical alert (25) outweighs three low alerts (9) and roughly equals one high + one medium (23).
+Severity is read from `kibana.alert.severity`. The legacy `signal.rule.severity` alias is not used.
 
-### Building Block Rule (BBR) Factor
+### 2. Excluding correlation output from correlation input
+
+**Decision: a rule tag, tested multivalue-safely.** Every correlation rule carries the tag `Rule Type: Correlation`; every alert-reading rule drops alerts from rules carrying it:
 
 ```esql
-bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0)
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 ```
 
-Building blocks contribute 30% of their severity weight. They're designed as low-fidelity signals that become meaningful only in aggregate.
+Why not `kibana.alert.rule.tags == "Rule Type: Correlation"`: tags are multivalued, and ES|QL comparisons on a multivalued field return null (with a warning), so the row is silently dropped or kept depending on how the predicate is written. `MV_CONCAT` collapses the tag list into one string; wrapping it in pipes and matching `|<tag>|` gives a full-token test that cannot match a longer tag containing the same words. Why not a `lookup-correlation-rules` index keyed on rule ID: it works, but it is a second artifact to keep in sync and it fails open the same way when a rule is missing from it. The tag travels with the rule file, is visible in review ([UC-18](../use-cases/rule-content-engineering/18-rule-quality-assessment.md)), and a CI check can assert that every file in `tier*/` whose query reads `.alerts-security.alerts-*` carries it. If you enable vendor higher-order rules that also read the alerts index, add their tag to the same `WHERE` after checking what tag they actually carry.
 
-### Service Account Exclusion Pattern
+Base detections that read raw events (CORR-7C, 7D, 7E, 8B Variant A, 8C, and the Layer 1 rules of 8D and 8E) are deliberately **not** tagged: their alerts are inputs to correlation.
+
+### 3. Alerts closed by a triage agent
+
+**Decision: the `ai-triage` workflow tag.** The triage agent's closure workflow must add `ai-triage` to `kibana.alert.workflow_tags` on every alert it closes; the policy layer that executes closures enforces this, not the prompt ([Prerequisite 06](../prerequisites/06-agent-infrastructure.md)). Every alert-reading rule emits:
 
 ```esql
-AND NOT user.name IN ("SYSTEM", "Administrator", "LOCAL SERVICE", "NETWORK SERVICE",
-    "DWM-1", "DWM-2", "DWM-3", "UMFD-0", "UMFD-1", "UMFD-2",
-    "DefaultAccount", "Guest", "WDAGUtilityAccount")
-AND NOT (
-    user.name LIKE "*$"
-    OR user.name LIKE "svc-*" OR user.name LIKE "svc_*" OR user.name LIKE "svc.*"
-    OR user.name LIKE "*-svc" OR user.name LIKE "*_svc"
-    OR user.name LIKE "service-*" OR user.name LIKE "service_*"
-    OR user.name LIKE "sa-*" OR user.name LIKE "sa_*"
-    OR user.name LIKE "app-*" OR user.name LIKE "app_*"
-    OR user.name LIKE "api-*" OR user.name LIKE "api_*"
-    OR user.name LIKE "bot-*" OR user.name LIKE "bot_*"
-    OR user.name LIKE "task-*" OR user.name LIKE "task_*"
-    OR user.name LIKE "cron-*" OR user.name LIKE "cron_*"
-    OR user.name LIKE "MSOL_*" OR user.name LIKE "HealthMail*"
-    OR user.name LIKE "SM_*" OR user.name LIKE "AAD_*"
-    OR user.name LIKE "Sync_*" OR user.name LIKE "ADSync*"
-    OR user.name LIKE "noreply*" OR user.name LIKE "no-reply*"
-    OR user.name LIKE "mailbox-*" OR user.name LIKE "shared-*"
-)
+is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0)
+// STATS: Esql.closed_count = SUM(is_closed), Esql.ai_closed_count = SUM(is_ai_closed)
 ```
 
-> **Note**: CORR-1H intentionally inverts this pattern to specifically monitor service accounts. Add your organization's custom naming conventions to both this exclusion and the CORR-1H inclusion pattern.
+Why not a `lookup-soc-agents` join on `kibana.alert.workflow_user`: that field holds whoever last changed the status, its population and format vary by version and by whether the agent acts through an API key, and it needs a second lookup. A workflow tag is explicit, survives reassignment, and reuses the same multivalue-safe test. The same mechanism marks validation runs: `emulation-run` (used by CORR-7A to label, not drop, emulation alerts; see [UC-26](../use-cases/rule-content-engineering/26-continuous-detection-validation.md)). A high `Esql.ai_closed_count` on a correlation fire is itself evidence for agent oversight in [UC-20](../use-cases/strategic/20-analyst-workflow-optimization.md).
 
-### Domain Categorization Pattern
+### 4. Identity lookup
 
-Maps raw `event.dataset` to normalized security domains:
+**Decision: `lookup-identity-alias`, keyed `identity_alias`.** Rules compute `identity_alias` (usually `user.name`; CORR-1A, 5E, and 7D coalesce `user.email` and recipient addresses into it), join, and group on `COALESCE(canonical_user_id, identity_alias)`. Fields read: `canonical_user_id`, `identity_class` (`human`, `service`, `machine`, `workload`, `agent`, `shared`, `unknown`), `is_privileged`, `expected_domains`, `nhi_owner`. `lookup-identity-resolution` is the one-row-per-principal record of truth behind it; no rule joins it directly. Non-human identities are routed by `identity_class`, never excluded by name pattern (`svc-*`, `*$`). Full specification: [identity-resolution-pattern.md](identity-resolution-pattern.md), owned by [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md). The queries use the alias as logged; if you store lowercase aliases, add `TO_LOWER` to every rule's `identity_alias` EVAL at once.
+
+### 5. Detection domains
+
+**Decision: `lookup-domain-map` keyed `event.dataset`, output `domain_category`, fallback `"unmapped"`.** No rule contains a CASE block naming EDR or other products; domain membership is data, tuned in one place (generic EDR by construction). Value set:
+
+| `domain_category` | Covers (examples, not requirements) |
+|---|---|
+| `endpoint` | EDR process, file, network, and behavior alerts; host audit logs |
+| `identity` | IdP, directory, SSO, MFA |
+| `cloud` | Cloud control plane audit (for example, CloudTrail), Kubernetes audit |
+| `saas` | SaaS application audit |
+| `email` | Email security gateways |
+| `web` | WAF and web-attack sources |
+| `network_fw` | Firewalls |
+| `network_ndr` | NDR and IDS sensors |
+| `dns` | DNS query logs |
+| `proxy` | Web proxies and secure web gateways |
+| `remote_access` | VPN and remote-access gateways |
+| `ai_platform` | AI provider audit and invocation logs, AI gateways, MCP gateways, coding-agent hook logs |
+| `unmapped` | Fallback when the dataset has no row |
+
+Unmapped datasets collapse into one `unmapped` value so they cannot inflate `domain_count` (falling back to `event.module` counted two endpoint integrations as two domains). Track the share of `unmapped` alerts as a data-quality metric ([UC-27](../use-cases/rule-content-engineering/27-log-source-onboarding.md)).
+
+### 6. ATT&CK matching
+
+**Decision: IDs only, pipe-delimited full tokens.** No rule matches `kibana.alert.rule.name` or tactic display names. Technique, sub-technique, and tactic IDs are collapsed separately and tested with the same pipe-wrapped pattern as tags:
 
 ```esql
-domain_category = CASE(
-    event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-        OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*"
-        OR event.dataset LIKE "microsoft-defender*" OR event.dataset LIKE "crowdstrike*"
-        OR event.dataset LIKE "carbon_black*",
-        "endpoint",
-    event.dataset LIKE "okta*" OR event.dataset LIKE "azure_ad*"
-        OR event.dataset LIKE "entra*" OR event.dataset LIKE "onelogin*"
-        OR event.dataset LIKE "ping*" OR event.dataset LIKE "auth0*",
-        "identity",
-    event.dataset LIKE "aws*" OR event.dataset LIKE "gcp*"
-        OR event.dataset LIKE "azure*" OR event.dataset LIKE "cloud*"
-        OR event.dataset LIKE "o365*",
-        "cloud",
-    event.dataset LIKE "panw*" OR event.dataset LIKE "fortinet*"
-        OR event.dataset LIKE "firewall*" OR event.dataset LIKE "paloalto*"
-        OR event.dataset LIKE "checkpoint*",
-        "network_fw",
-    event.dataset LIKE "extrahop*" OR event.dataset LIKE "zeek*"
-        OR event.dataset LIKE "suricata*" OR event.dataset LIKE "ndr*",
-        "network_ndr",
-    event.dataset LIKE "proxy*" OR event.dataset LIKE "zscaler*"
-        OR event.dataset LIKE "bluecoat*" OR event.dataset LIKE "squid*",
-        "proxy",
-    event.dataset LIKE "dns*",
-        "dns",
-    event.dataset LIKE "email*" OR event.dataset LIKE "proofpoint*"
-        OR event.dataset LIKE "mimecast*",
-        "email",
-    COALESCE(labels.technology, event.module, "unknown")
-)
+| EVAL tactics = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.tactic.id, "|"), ""), "|"),
+       techniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.id, "|"), ""), "|"),
+       subtechniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.subtechnique.id, "|"), ""), "|")
+| EVAL is_cred = CASE(tactics LIKE "*|TA0006|*", 1, 0),
+       is_lsass = CASE(subtechniques LIKE "*|T1003.001|*", 1, 0)
 ```
 
-> **Tuning**: Add your environment's custom `event.dataset` values to the appropriate category. Run `FROM .internal.alerts-security.alerts-default | STATS count = COUNT(*) BY event.dataset | SORT count DESC` to see what's in your environment.
+Parent techniques match on `technique.id`, sub-techniques on `subtechnique.id`, so `|T1003|` never needs a wildcard suffix. Pipes (not commas) because one delimiter serves tags and IDs and pipes do not occur in either. Tactic logic is v19-safe: ATT&CK v19 split Defense Evasion into Stealth (TA0005) and Defense Impairment (TA0112) (STANDARD, 2026-04-28, [MITRE](https://attack.mitre.org/resources/updates/updates-april-2026/)); rules that count tactics must be re-baselined after re-tagging ([UC-36](../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md)).
+
+### 7. Output contract
+
+Every alert-reading correlation query emits:
+
+| Field | Meaning |
+|---|---|
+| `entity_type`, `entity_value` | The typed key the fire is about (`user`, `host`, `source_ip`, `ioc`, `k8s_namespace`, ...) |
+| `Esql.rule_ids` | Contributing rule IDs |
+| `Esql.technique_ids` | Contributing technique IDs |
+| `Esql.alert_ids` | Contributing alert UUIDs, capped with `MV_SLICE(..., 0, 49)` |
+| `Esql.first_seen`, `Esql.last_seen` | Span of contributing alerts |
+| `Esql.closed_count`, `Esql.ai_closed_count` | Closed contributors, and those closed by the triage agent |
+| `Esql.correlation_severity`, `Esql.description` | Where the rule computes them |
+
+Base detections over raw events emit at least `entity_type`, `entity_value`, `Esql.first_seen`, `Esql.last_seen`. Abbreviated variant snippets ("prelude as above") inherit the main query's prelude. Dedup, AI consumers, and false-merge grading depend on this contract; see [cross-rule-deduplication.md](cross-rule-deduplication.md). Confirm that ES|QL output columns persist on the alert document in your version; if not, copy them into a mapped field.
+
+### 8. Metadata lines
+
+Every rule file's Metadata carries: Rule ID; Tier (catalog tier, family, DEBMM tier linked to the maturity model); Status (`unvalidated design -- test before production`); Author; Description; Join Key(s); Lookback; Schedule; **Latency SLO** (event to correlation alert, equal to the schedule interval for the main variant, so tempo rules on a 1-2 minute schedule target under 2 minutes); Priority; Rule tags; **Alert suppression** (per entity, so a 10-minute schedule over a 4-hour window does not re-fire one entity 24 times; verify ES|QL rule suppression support in your version); Integration; Language; Absorbed; Changelog. Tier 4-6 files also carry a Maturity line describing the AI layer.
+
+### 9. IP-to-host resolution
+
+**Decision: `lookup-ip-host`, keyed `host_ip` (type ip), returning `resolved_host`.** Used by CORR-1B for network alerts that carry only an internal IP and by CORR-5O for network alerts that name the target by `destination.ip`. Refresh at least hourly, and prefer lease history over current leases for older alerts.
 
 ---
 
-## Prerequisite Lookup Indices
+## Lookup Indexes
 
-Correlation rules use `LOOKUP JOIN` to enrich alert data with contextual information. These indices must be created before deploying rules that reference them. All LOOKUP JOINs in this catalog are **optional unless marked required** — rules that use them include comments showing how to remove the enrichment block if the lookup is unavailable.
+All lookups use lookup index mode (for example, in Elastic, `index.mode: lookup`) and single-field keys. Every allowlist-style row needs an owner and a review or expiry date.
 
-**Best practices for lookup indices:**
-- Use `mode: "lookup"` index mode for all lookup indices (Elasticsearch 8.11+). This optimizes them for LOOKUP JOIN performance.
-- Keep lookup indices small (< 100K documents) for best query performance.
-- Populate via scheduled Elasticsearch transforms, scripted jobs, or manual CSV uploads — whatever fits your operational maturity.
-- Use ILM or manual refresh to keep data current. Stale lookups produce stale enrichment.
+| Lookup | Key | Fields | Used by | Need |
+|---|---|---|---|---|
+| `lookup-domain-map` | `event.dataset` | `domain_category` (value set above) | 1A, 1B, 1C, 1F, 1H, 2A, 2B, 2I, 3A, 3B, 3C, 3E, 4A, 4B, 5B, 5E, 5K, 5O, 6A, 6D, 6E, 8B, 8C | Required |
+| `lookup-identity-alias` | `identity_alias` | `canonical_user_id`, `identity_class`, `is_privileged`, `is_active`, `expected_domains` (pipe-delimited), `nhi_owner`, `resolution_confidence`, `alias_source`, `last_updated` | 1A, 1H, 2B, 2C, 2D, 2I, 3A, 3B, 3C, 3E, 5B, 5E, 6B, 6D, 7C, 7D, 7E | Required for identity rules; fail-open without it |
+| `lookup-critical-assets` | `entity_name` | `asset.criticality` (`critical`, `high`, else standard), `asset.environment` | Joined by 1A, 1B, 1F, 2A, 2E, 2G, 3A, 3E, 6A, 6E; referenced for tuning by 3B, 7A, 8A, 8C | Required for 3E; optional elsewhere |
+| `lookup-ip-host` | `host_ip` (ip) | `resolved_host` | 1B, 5O | Required for network pairs |
+| `lookup-ip-exclusions` | `source.ip` | `exclusion_reason`, `owner`, `expires` | 1C, 7D, 7F | Recommended |
+| `lookup-exposure` | `entity_name` | `exposure.internet_facing` (boolean), `exposure.open_kev_count` (integer), `exposure.cves`; shared with [UC-37](../use-cases/rule-content-engineering/37-exposure-window-compensating-detection.md) | 2F (optional), 5O (required) | See rule |
+| `lookup-ioc-context` | typed `shared_ioc` (`sha256:`, `dst:`, `src:`, `dns:`, `url:`) | `ioc.allowlisted`, `ioc.intel_label`, `ioc.expires`, owner, review date | 4A | Required |
+| `lookup-risk-scores` | `entity_value` | `baseline_avg_4h_risk`, `baseline_avg_4h_count`, `baseline_stddev_4h_count`, `baseline_days`, `last_updated` | 3C (fed by a 3A-style job or native risk scores) | Required |
+| `lookup-entity-history` | `history_key` (`rule|<type>:<value>|<rule_id>`, `domain|...`, `entity|...`) | `history.first_seen` | 6A; optional materialized variant of 7F | Required for 6A |
+| `lookup-geo-baselines` | `geo_key` (`<canonical_user_id>|<ISO country>`) | `geo.first_seen` | 6B | Required |
+| `lookup-egress-asn` | `source.as.number` | `egress.kind` (`vpn`, `gateway`, `cloud`, `vdi`) | 6B | Required |
+| `lookup-dormant-accounts` | `account_key` (canonical identity) | `last_activity_date`, `account_status` | 6D | Required |
+| `lookup-dormant-credentials` | `credential_id` | `credential.last_used`, `credential.identity_class`, `credential.owner` | 6D | Required for the key path |
+| `lookup-process-baselines` | `baseline_key` (`proc|<host>|<name>|<signer>`, `hash|<host>|<sha256>`, `host|<host>`) | `baseline.first_seen` | 6E | Required |
+| `lookup-agent-config-writers` | `process.name` | `sanctioned_writer`, owner, expiry | 8B | Required |
+| `lookup-ai-credentials` | `credential_id` | `credential_owner_id`, `canonical_user_id`, storage location, rotation date | 8D | Required |
+| `lookup-marker-exceptions` | path prefix | owner, expiry | 7B | Optional |
 
-| # | Index | Purpose | Key Rules |
-|---|-------|---------|-----------|
-| 1 | `lookup-critical-assets` | Crown jewel systems/users — maps entity names to business criticality tiers. Populate from your CMDB, asset inventory, or manually for top 50 critical assets. | All Tier 1 (1A–1H), all Tier 2 (2A–2J), CORR-3A, 3E, 5A |
-| 2 | `lookup-service-accounts` | Known service accounts with owner team, expected domains, and risk tier. Populate from Active Directory OU, Okta service account groups, or manual inventory. | CORR-1H, 3A, 5B, 5H |
-| 3 | `lookup-peer-baselines` | Department/role risk baselines for peer comparison. Populate via a weekly transform that computes average and standard deviation of risk scores per department. | CORR-3D, 6H |
-| 4 | `lookup-entity-history` | Historical entity-rule associations for novelty detection. Populate via a daily transform that records first-seen dates for entity+rule pairs. | CORR-6A, 6B, 6E, 6F |
-| 5 | `lookup-geo-baselines` | Expected countries per user. Populate from HR records (primary office location) or from a transform analyzing 90 days of authentication geo data. | CORR-5J, 6B |
-| 6 | `lookup-business-hours` | Per-user or per-department work schedules in UTC. Populate from HR records or set organization-wide defaults. See CORR-6C for timezone handling notes. | CORR-5L, 6C |
-| 7 | `lookup-dormant-accounts` | Accounts inactive 90+ days. Populate via a scheduled query against authentication logs or Active Directory lastLogonTimestamp. | CORR-6D |
-| 8 | `lookup-process-baselines` | Expected processes per host or host group. Populate via a transform analyzing 30+ days of endpoint process telemetry. | CORR-6E |
-| 9 | `lookup-rule-baselines` | Rule firing rate baselines (average daily count, standard deviation, last fire date). Populate via a weekly transform analyzing detection rule output. | CORR-4D, 4E, 6A, 6G, 6J |
-| 10 | `lookup-network-baselines` | Standard/expected ports and protocols. Populate manually (IANA well-known ports) or from network flow analysis. | CORR-6F |
-| 11 | `lookup-risk-scores` | Rolling entity risk accumulations (7d, 24h). Populate via a transform that runs CORR-3A/3B logic and writes results to a lookup index. | CORR-3C, 4C, 4D, 6J |
-
-<details>
-<summary>Lookup Index Schemas (click to expand)</summary>
-
-### 1. lookup-critical-assets
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `entity_name` | keyword | Entity identifier — hostname or username (join key). Tier 3 rules join on `entity_name` via `COALESCE(user.name, host.name)`. |
-| `asset.criticality` | keyword | `critical`, `high`, `medium`, `low` |
-| `asset.environment` | keyword | `production`, `staging`, `development` |
-| `asset.business_unit` | keyword | Owning business unit |
-| `asset.pci_in_scope` | boolean | PCI DSS scope flag |
-
-> **Populate**: Include both critical hosts (by `host.name`) and critical users (by `user.name`) as `entity_name` values.
-
-### 2. lookup-service-accounts
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `user.name` | keyword | Service account name (join key) |
-| `svc.owner_team` | keyword | Responsible team |
-| `svc.expected_domains` | keyword | Comma-separated expected domains |
-| `svc.risk_tier` | keyword | `tier1_critical`, `tier2_standard`, `tier3_low` |
-
-### 3. lookup-peer-baselines
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `department` | keyword | Department name (join key) |
-| `role` | keyword | Role category |
-| `avg_weekly_risk` | double | Average weekly risk score |
-| `std_dev_risk` | double | Standard deviation of weekly risk |
-
-### 4. lookup-entity-history
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `entity_value` | keyword | Entity identifier (join key) |
-| `rule_name` | keyword | Detection rule name |
-| `first_seen` | date | First time this entity triggered this rule |
-| `known_domains` | keyword (array) | Multi-valued keyword array of domains entity has appeared in. **Must be indexed as a keyword array** (not a comma-separated string) for ES|QL `IN` operator compatibility. |
-
-### 5. lookup-geo-baselines
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `user.name` | keyword | Username (join key) |
-| `expected_countries` | keyword (array) | Multi-valued keyword array of expected country names. **Must be indexed as a keyword array** (not a comma-separated string) for ES|QL `IN` operator compatibility. |
-| `last_updated` | date | Last baseline update |
-
-### 6. lookup-business-hours
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `user.name` | keyword | Username (join key) |
-| `timezone` | keyword | IANA timezone |
-| `work_start_hour` | integer | Business hours start (0-23) |
-| `work_end_hour` | integer | Business hours end (0-23) |
-
-### 7. lookup-dormant-accounts
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `user.name` | keyword | Username (join key) |
-| `last_activity_date` | date | Last observed activity |
-| `account_status` | keyword | `dormant`, `disabled`, `active` |
-
-### 8. lookup-process-baselines
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `host.name` | keyword | Hostname (join key) |
-| `process.name` | keyword | Process name |
-| `first_seen` | date | First observation |
-
-### 9. lookup-rule-baselines
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `rule_name` | keyword | Rule name (join key) |
-| `avg_daily_alerts` | double | Average daily alert count |
-| `std_dev_alerts` | double | Standard deviation |
-| `last_fire_date` | date | Last time rule fired |
-
-### 10. lookup-network-baselines
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `destination.port` | keyword | Port number (join key for CORR-6F) |
-| `is_standard` | boolean | Whether this port is considered standard/expected |
-| `host.name` | keyword | Optional: hostname for per-host port baselines |
-| `expected_ports` | keyword (array) | Optional: multi-valued array of expected ports per host |
-
-> **Note**: CORR-6F joins on `destination.port` to classify ports as standard/non-standard. Populate one row per known-standard port with `is_standard: true`.
-
-### 11. lookup-risk-scores
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `entity_value` | keyword | Entity identifier (join key) |
-| `entity_type` | keyword | `user`, `host`, `ip` |
-| `rolling_7d_risk` | double | 7-day rolling risk score |
-| `rolling_24h_risk` | double | 24-hour rolling risk score |
-
-</details>
+Retired from the 2026 catalog: `lookup-service-accounts` (replaced by `identity_class`), `lookup-peer-baselines` (moved with CORR-3D to the [entity behavior profile](../concepts/entity-behavior-profile.md)), `lookup-business-hours` (CORR-6C retired), `lookup-rule-baselines` (rule-health analytics moved to UC-01), `lookup-network-baselines` (CORR-6F retired), and the never-adopted `lookup-correlation-rules` and `lookup-soc-agents` (replaced by conventions 2 and 3).
 
 ---
 
-## Quick-Start: Minimum Viable Correlation
+## Consolidation: Where the 2026 Rules Went
 
-For teams deploying correlation for the first time, start with these 6 rules:
+The 2026 catalog had 55 rules. 29 survive, 11 are new (Tiers 7 and 8), and 26 were merged or retired. Their files are deleted and their IDs are never reused; each survivor's `Absorbed` line names what it took in.
 
-| Priority | Rule | What It Does |
-|----------|------|-------------|
-| 1 | **CORR-1A** | User-centric multi-domain alert correlation |
-| 2 | **CORR-1B** | Host-centric multi-domain alert correlation |
-| 3 | **CORR-2A** | Kill chain tactic progression detection |
-| 4 | **CORR-2F** | Initial access → execution pipeline |
-| 5 | **CORR-3A** | 24-hour entity risk scoring |
-| 6 | **CORR-3E** | Critical asset risk threshold |
+| Old ID | Old title | Went to | Reason |
+|---|---|---|---|
+| CORR-1D | Multi-Domain Alert Correlation by Destination IP | [CORR-4A](tier4-meta-correlation/corr_4a_campaign_detection.md) (`dst:` indicator) | A destination shared by many hosts is a campaign signal; standalone it was a CDN and SaaS noise generator |
+| CORR-1E | Multi-Domain Alert Correlation by Process Hash | [CORR-4A](tier4-meta-correlation/corr_4a_campaign_detection.md) (`sha256:` indicator, down-weighted) | Hashes decay as agents rebuild payloads; kept as one indicator type |
+| CORR-1G | Multi-Domain Alert Correlation by Email Address | [CORR-1A](tier1-entity-centric/corr_1a_multi_domain_alert_correlation_by_user.md) | An email address is an identity alias; after canonical resolution it is the same person |
+| CORR-2J | Network Beaconing with Endpoint Activity | [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) (domain-pair booster) | Network plus endpoint on one host is 1B with a pair condition |
+| CORR-3D | Peer Group Risk Deviation | [Entity behavior profile](../concepts/entity-behavior-profile.md) | Peer baselines need HR data and belong in the profile precompute, not a rule |
+| CORR-4C | Repeated Low-Severity Cluster | [CORR-3A](tier3-risk-accumulation/corr_3a_24_hour_entity_risk_score.md) | Low-severity building block accumulation is 3A's low-severity path |
+| CORR-4D | Alert Surge by Rule | [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md) | Rule firing-rate anomaly is detection health, not threat correlation |
+| CORR-4E | Silent Rule Reactivation | [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md) | Rule drift telemetry |
+| CORR-4F | Cross-Tenant Correlation | [CORR-4A](tier4-meta-correlation/corr_4a_campaign_detection.md) (tenant dimension) | Tenant is a field on the campaign rule |
+| CORR-4G | TTP Diversity Score | [CORR-2A](tier2-kill-chain-behavioral/corr_2a_kill_chain_progression_by_host.md) Variant B | 4+ tactics in 24h is 2A with a longer window |
+| CORR-5A | Endpoint Multi-Technique Attack | [CORR-2A](tier2-kill-chain-behavioral/corr_2a_kill_chain_progression_by_host.md) Variant C | 3+ endpoint techniques in 2h duplicated 2A and 1B |
+| CORR-5C | Cloud IAM Abuse Chain | [CORR-2I](tier2-kill-chain-behavioral/corr_2i_cloud_persistence_chain.md) (`iam` stage) | One control-plane chain |
+| CORR-5D | Network Scan-to-Exploit Sequence | [CORR-5O](tier5-domain-specific/corr_5o_web_server_attack_chain.md) (optional scan stage) | Scanning is constant; the value is the exploit-to-post-exploit pivot on the asset |
+| CORR-5F | DNS Tunneling with Endpoint Beacon | [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) (domain-pair booster) | DNS plus endpoint on one host |
+| CORR-5G | Proxy Policy Violation Cluster | Retired | Low-priority noise generator with no 2027 threat driver |
+| CORR-5H | VPN Anomaly Chain | [CORR-2B](tier2-kill-chain-behavioral/corr_2b_identity_to_endpoint_escalation_chain.md) (VPN identity stage) | Identity-to-network chain |
+| CORR-5I | Cloud Storage Exfiltration | [CORR-2I](tier2-kill-chain-behavioral/corr_2i_cloud_persistence_chain.md) (`storage` stage) | One control-plane chain |
+| CORR-5J | SaaS Impossible Travel | [CORR-6B](tier6-novelty-anomaly/corr_6b_new_source_country_alert_cluster.md) (multi-country booster) | Standalone impossible travel ships natively in IdPs and prebuilt rules and is noisy under VPN egress; the corroborated version lives in 6B |
+| CORR-5L | Insider Threat Risk Composite | Retired | Built from off-hours and policy signals, low precision, needs an HR and legal process this repo does not define; at most a hunt note |
+| CORR-5M | NDR Alert with Endpoint Corroboration | [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) (domain-pair booster) | NDR plus endpoint on one host |
+| CORR-5N | Firewall Deny Surge with Internal Alert | [CORR-1B](tier1-entity-centric/corr_1b_multi_domain_alert_correlation_by_host.md) (domain-pair booster) | Firewall plus endpoint with a volume booster |
+| CORR-6C | Off-Hours Activity Correlation | Retired | Noise in distributed workforces; meaningless against agents that run continuously |
+| CORR-6F | Unusual Port Usage Cluster | Retired | Modern C2 rides 443 and SaaS; no 2027 driver |
+| CORR-6G | Alert Pattern Shift Detection | [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md) | Rule behavior change is detection health |
+| CORR-6H | First-Time Cross-Domain Link | [CORR-6A](tier6-novelty-anomaly/corr_6a_first_time_rule_trigger_for_entity.md) (domain novelty) | First-time domain for an entity is a 6A key shape |
+| CORR-6J | Anomalous Alert Volume by Entity | [CORR-3C](tier3-risk-accumulation/corr_3c_risk_velocity_spike.md) (z-score path) | Same question as 3C |
 
-These 6 rules provide entity correlation, kill chain detection, and risk scoring — covering the most critical detection gaps with the least deployment effort.
-
-Expand to 15 rules for comprehensive coverage:
-
-| Next 9 | Rule | What It Adds |
-|--------|------|-------------|
-| 7 | **CORR-1H** | Service account monitoring |
-| 8 | **CORR-2B** | Identity-to-endpoint escalation chain |
-| 9 | **CORR-3C** | Risk velocity spike detection |
-| 10 | **CORR-4A** | Campaign detection (shared IOCs) |
-| 11 | **CORR-5B** | Identity brute force to success |
-| 12 | **CORR-1C** | Source IP cross-domain correlation |
-| 13 | **CORR-2E** | Data staging/exfiltration sequence |
-| 14 | **CORR-4C** | Low-severity alert clustering |
-| 15 | **CORR-6A** | First-time rule trigger novelty |
-
----
-
-## Deployment Guide
-
-See individual rule files for detailed ADS metadata. This section covers the overall deployment sequencing.
-
-### 8-Phase Rollout (18+ weeks)
-
-| Phase | Weeks | Tier | Rules | Key Action |
-|-------|-------|------|-------|------------|
-| 1. Foundation | 1-2 | - | - | Deploy 11 lookup indices, verify building block rules |
-| 2. Core Entity | 3-4 | Tier 1 | CORR-1A–1H | User + host correlation first, then remaining entities |
-| 3. Kill Chain | 5-6 | Tier 2 | CORR-2A–2J | Kill chain progression + initial access pipeline first |
-| 4. Risk Scoring | 7-8 | Tier 3 | CORR-3A–3E | 24h risk score first, then velocity + peer deviation |
-| 5. Meta-Correlation | 9-10 | Tier 4 | CORR-4A–4G | Campaign detection first, then alert meta-analysis |
-| 6. Domain-Specific | 11-14 | Tier 5 | CORR-5A–5O | Deploy based on available data sources |
-| 7. Novelty Detection | 15-18 | Tier 6 | CORR-6A–6J | Requires 30+ days baseline data. Observation mode first. |
-| 8. AI Integration | 19+ | - | - | Connect to UC-11, UC-12, UC-14 |
-
-**Core principle**: Each tier depends on the tiers below it. Tier 4 meta-correlation rules aggregate the output of Tier 1-3 rules. Tier 6 novelty rules require 30+ days of baseline data. Skipping phases creates blind spots and false positives that cascade upward.
-
-### Tuning Cadence
-
-| Cadence | Activity |
-|---------|----------|
-| **Daily** (first 2 weeks) | Review all correlation rule outputs, adjust thresholds |
-| **Weekly** (weeks 3-8) | Review false positive rates, tune exclusions |
-| **Bi-weekly** (weeks 9-16) | Analyze detection gaps, adjust domain mappings |
-| **Monthly** (ongoing) | Update lookup indices, review rule performance metrics |
-| **Quarterly** | Full catalog review, retire/add rules based on threat landscape |
-
-### Dependency Map
-
-```
-Layer 4: AI Integration
-    UC-11 (LLM Triage)  <--- Tier 3 risk scores + Tier 1/2 clusters
-    UC-12 (Narratives)   <--- All tier outputs
-    UC-14 (Campaigns)    <--- Tier 4 campaign/coordination
-        |
-Layer 3: Meta-Correlation (Tier 4)
-    CORR-4A-4G           <--- Aggregates Tier 1-3 outputs
-        |
-Layer 2: Risk + Behavior (Tiers 2-3)
-    CORR-2A-2J           <--- Kill chain sequences from alert data
-    CORR-3A-3E           <--- Risk scores from alert data + lookups
-        |
-Layer 1: Entity Correlation (Tier 1)
-    CORR-1A-1H           <--- Raw alerts from building block + detection rules
-        |
-Layer 0: Foundation
-    Building block rules  ---> .internal.alerts-security.alerts-default
-    Detection rules       ---> .internal.alerts-security.alerts-default
-    11 Lookup indices     ---> LOOKUP JOIN enrichment for all tiers
-```
-
-### Performance Considerations
-
-- **Schedule staggering**: Don't run all 55 rules at the same minute. Stagger within each tier's interval.
-- **ILM**: Keep 7-30 days of alerts on hot tier. Correlation rules query the hot tier.
-- **Resource budget**: ~250-350 queries/hour across all 55 rules. Peak concurrent: 3-5 with staggering.
-- Environments with < 1,000 alerts/day need no special resource allocation.
-- Environments with > 10,000 alerts/day should consider dedicated coordinating nodes.
+Rewritten in place (ID and file name kept, title changed): CORR-1H (Non-Human Identity and Agent Correlation), CORR-2D (substring over-match removed), CORR-2H (Defense Impairment and Stealth Cluster, v19), CORR-2I (Cloud Control-Plane Attack Chain), CORR-5B (Credential Attack to Session), CORR-5K (Kubernetes workload chain), CORR-5O (Internet-Facing Asset Exploit-to-Post-Exploit Chain).
 
 ---
 
-## Entity Resolution and the COALESCE Problem
+## Cross-Cutting Fixes Applied to Every Survivor
 
-### The Problem
-
-16 rules across Tiers 3, 4, and 6 use `COALESCE(user.name, host.name)` to create a single `entity_name` for grouping. This creates three concrete issues:
-
-1. **Namespace collision**: A user named `WEBSERVER01` and a host named `WEBSERVER01` become the same entity. Their risk scores merge incorrectly.
-2. **Silent entity dropping**: When both `user.name` and `host.name` are populated (the majority case for EDR alerts), COALESCE silently discards the second entity. An alert about user `jsmith` on host `WORKSTATION-42` is attributed only to `jsmith` — the host dimension is invisible.
-3. **Inconsistent preference**: CORR-3E uses `COALESCE(host.name, user.name)` (host-preferred) while all other rules use `COALESCE(user.name, host.name)` (user-preferred). The same alert is attributed to different entities depending on which rule processes it.
-
-This mirrors a well-documented challenge in the industry. Splunk's Risk-Based Alerting solves it with typed `risk_object` + `risk_object_type`. Elastic's own Entity Analytics engine scores users and hosts in separate indices, never merging them.
-
-### Recommended Pattern: Typed Entity Key
-
-Replace untyped `COALESCE(user.name, host.name)` with a typed composite key:
-
-```esql
-// BEFORE (current — problematic)
-entity_name = COALESCE(user.name, host.name),
-
-// AFTER (recommended — typed)
-entity_type = CASE(
-    user.name IS NOT NULL, "user",
-    host.name IS NOT NULL, "host",
-    "unknown"
-),
-entity_value = CASE(
-    user.name IS NOT NULL, user.name,
-    host.name IS NOT NULL, host.name,
-    "unknown"
-),
-```
-
-Then group by `BY entity_type, entity_value` instead of `BY entity_name`.
-
-### Entity Resolution Layers
-
-For cross-source correlation, entity resolution becomes increasingly sophisticated. These layers build on each other:
-
-```
-Layer 3: Identity Resolution (highest precision, highest cost)
-    lookup-identity-resolution maps raw usernames to canonical identity
-    Solves: "CORP\jdoe" == "john.doe@corp.com" == "john.doe" in Okta
-    Required for: cross-IdP user correlation
-
-Layer 2: IP-to-Host Resolution
-    lookup-host-ip-mapping bridges network alerts (IP-only) to endpoint alerts (hostname)
-    Required for: CORR-5M, 5N, 5D (NDR + endpoint, firewall + endpoint)
-
-Layer 1: Typed Entity Key (minimum viable fix)
-    entity_type + entity_value composite key
-    GROUP BY entity_type, entity_value
-    Required for: ALL rules currently using COALESCE
-```
-
-### Affected Rules
-
-| Tier | Rules | Pattern | Status |
-|------|-------|---------|--------|
-| Tier 1 | CORR-1A–1H | Already typed (single entity field per rule) | No change needed |
-| Tier 2 | CORR-2A–2J | Already typed (single entity field per rule) | No change needed |
-| Tier 3 | CORR-3A, 3B, 3C, 3E | Pattern A: Dual-track (Variant A: User Risk, Variant B: Host Risk) | FIXED |
-| Tier 4 | CORR-4A–4G | Pattern B: Typed entity key (`entity_type + entity_value`) | FIXED |
-| Tier 6 | CORR-6A, 6G, 6H, 6I, 6J | Pattern B: Typed entity key (`entity_type + entity_value`) | FIXED |
-
-### ECS Entity Fields Reference
-
-When correlating across heterogeneous log sources, these are the key ECS fields per source type:
-
-| Log Source | `user.name` | `host.name` | `source.ip` | `related.user` contents |
-|-----------|------------|------------|------------|-------------------------|
-| **EDR** | Process owner | Agent hostname | Host IP | [process.user.name] |
-| **Windows Security** | SubjectUserName | Workstation | Source IP | [SubjectUserName, TargetUserName] |
-| **Okta / Entra ID** | Actor | N/A (cloud) | Client IP | [actor, target_user] |
-| **AWS CloudTrail** | IAM principal | N/A (cloud) | Source IP | [IAM user/role] |
-| **Firewall** | N/A or srcuser | Observer hostname | Source IP | Often empty |
-| **NDR (Zeek/Suricata)** | N/A | N/A | Source IP | Empty |
-| **Proxy** | Authenticated user (if any) | N/A | Client IP | [user] if authenticated |
-
-> **Key insight**: Network logs have no `user.name` and no `host.name`. They only have IPs. Correlating network + endpoint alerts requires IP-to-hostname resolution (Layer 2) via a lookup index. The `related.user` multi-valued field contains ALL usernames from an event but does not distinguish actor from target.
-
-### Future Enhancement: Lookup Indices for Identity Resolution
-
-Two additional lookup indices support advanced entity resolution:
-
-| Index | Key Field | Purpose |
-|-------|-----------|---------|
-| `lookup-identity-resolution` | `user.name` → `canonical_identity` | Maps raw usernames (AD sAMAccountName, UPN, Okta login, AWS IAM) to a single canonical identity. Populated from Active Directory, Okta, and HR system exports. |
-| `lookup-host-ip-mapping` | `source.ip` → `resolved_hostname` | Maps IP addresses to hostnames. Populated from DHCP logs, EDR agent data, or DNS resolution logs. Enables network alert → endpoint host correlation. |
-
-These are documented as future enhancements. The typed entity key pattern (Layer 1) should be implemented first as it requires no additional infrastructure.
+| # | Fix | Why |
+|---|---|---|
+| C1 | No `workflow_status == "open"` filter; closed alerts at half weight; `Esql.closed_count` and `Esql.ai_closed_count` emitted | The 2026 catalog had about 100 open-only filters; AI triage would have starved correlation |
+| C2 | Correlation output excluded by the `Rule Type: Correlation` tag (Convention 2) | No 2026 rule excluded its own output; a CORR-1A alert carries `user.name` and was re-counted by the next run |
+| C3 | Technique and tactic IDs replace about 223 `rule.name LIKE` clauses | Substring over-match (`*admin*`, `*root*`, `*rar *`) and brittleness to vendor renames |
+| C4 | Tactic logic keyed to IDs, v19-safe | 2A, 2H, 4G, and 6I counted tactics by display name; 2H would have gone silent after re-tagging |
+| C5 | `lookup-domain-map` replaces a vendor CASE block copied into 35 files | Generic EDR, one tuning point |
+| C6 | `identity_class` routing replaces name-pattern exclusions | Burn-and-rotate service accounts and agent identities were the target, not noise (OBSERVED, 2026-11-16, [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold)) |
+| C7 | `kibana.alert.severity` replaces `signal.rule.severity` | Legacy alias |
+| C8 | Platform floor raised to Elastic 9.x; lookup mode dated correctly | The 2026 "8.x+" and "lookup mode 8.11+" claims were wrong |
+| C9 | Every feature newer than 9.1 marked "verify against release notes" | Repo and research disagreed on several GA versions |
+| C10 | Per-entity alert suppression on every rule | Zero 2026 files configured it |
+| C11 | Output contract (Convention 7) | Dedup, UC-12, and false-merge grading need stable fields and alert IDs |
+| C12 | Latency SLO per rule | One vendor-cited customer waited about 15 minutes for SIEM alerts against an attack every 8 seconds (VENDOR-CLAIM, 2026-12-07, [The Hacker News](https://thehackernews.com/2026/12/the-detection-gap-ai-driven-attackers.html)) |
+| C13 | High-fidelity correlations may drive pre-authorized containment; low and medium feed accumulation | Policy in [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md) and the [reference architecture](../maturity-model/reference-architecture.md) |
 
 ---
 
-## Appendix: Elastic Higher-Order Rule Comparison
+## Agent Plane Alert Tags (Contract With UC-25)
 
-### Gap Analysis
+Tier 8 correlations consume alerts by tag, so the base rules in [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) must emit these exact tags (in `kibana.alert.rule.tags`). The tag is the interface; the base rule logic is UC-25's.
 
-| Capability | Elastic Shipped | This Catalog | Gap Filled |
-|-----------|----------------|--------------|------------|
-| Entity alert clustering | Threshold count only | CORR-1A-1H: risk-weighted, multi-domain | Cross-domain entity view with risk scoring |
-| Kill chain progression | EQL sequences (2-3 events, < 30 min) | CORR-2A-2J: multi-stage, hours, cross-domain | Longer chains, cross-host, risk scoring |
-| Risk-based alerting | Not available | CORR-3A-3E: full RBA framework | Splunk RBA equivalent for Elastic |
-| Campaign detection | Not available | CORR-4A-4B: shared IOCs, coordination | Campaign-level visibility |
-| Alert meta-analysis | Not available | CORR-4C-4G: rule behavior, TTP diversity | Detection engineering feedback loop |
-| Domain-specific chains | Some EQL sequences | CORR-5A-5O: 15 domain combinations | Comprehensive domain coverage |
-| Baseline-driven novelty | ML (black-box) + New Terms (simple) | CORR-6A-6J: lookup-based, tunable, auditable | Deterministic, risk-weighted novelty |
-| Service account monitoring | Limited | CORR-1H: dedicated SA correlation | SA-specific behavioral monitoring |
-| AI integration readiness | No | All tiers: structured output for LLMs | UC-11, UC-12, UC-14 ready |
+| Tag | Emitted by | Consumed by | Meaning |
+|---|---|---|---|
+| `Agent Plane: Ancestry` | UC-25 building block (for example, in Elastic, the prebuilt "GenAI or MCP Server Child Process Execution" building block, or an equivalent EDR ancestry walk) that also sets `labels.agent_descendant: true` | CORR-8A (excluded as context, never as an outcome) | Process whose ancestry contains an AI coding agent or MCP server |
+| `Agent Plane: Config Change` | UC-25 base rule | CORR-8B Variant B | Unsanctioned write to agent settings, hooks, MCP lists, skills, or commands |
+| `Agent Plane: Agent Execution` | UC-25 base rule | CORR-8B Variant B | Risky agent-descendant download, interpreter, or egress |
+| `Agent Plane: Credential Exposure` | UC-25 base rules (for example, GenAI process reading credential files, leaked key in a prompt) | CORR-8D Layer 2 | AI provider key or agent credential exposed or stolen |
+| `Agent Plane: Usage Anomaly` | CORR-8D Layer 1, or provider billing and cost-anomaly alerts ingested as alerts | CORR-8D Layer 2 | Model usage from a new origin or far above baseline |
+| `Agent Plane: Tool-Call Deviation` | CORR-8E Layer 1 | CORR-8E Layer 2 | MCP or agent tool-call count or diversity far above its own baseline |
 
-### Recommended Combined Deployment
-
-| Action | Elastic Rule Category | Rationale |
-|--------|----------------------|-----------|
-| **Keep** | ML anomaly rules | Complementary — catch statistical outliers. Their alerts feed Tier 1 correlation. |
-| **Keep** | EQL sequence rules | Complementary — tight-window, same-host sequences. Generate building blocks. |
-| **Keep** | Indicator match (TI) rules | No overlap — IOC matching is a different pattern. High-value correlation input. |
-| **Keep** | New Terms rules (simple) | Partially complementary. Augment with Tier 6 for risk scoring + asset context. |
-| **Replace** | "Multiple Alerts Involving a User/Host" | CORR-1A/1B are strictly superior (domain diversity, risk scoring, tactic awareness). |
-| **Replace** | Threshold-based spike rules | CORR-4D + 6J use baseline-relative detection instead of static thresholds. |
-| **Add** | - | Tiers 3-4 (RBA + meta-correlation) have no Elastic equivalent. |
+Workflow tags used across the catalog: `ai-triage` (Convention 3) and `emulation-run` (validation runs; labelled, never dropped).
 
 ---
 
-## Planned Enhancements
+## Build Order
 
-### 1. Domain Categorization Standardization
+Each step assumes the previous one; the order follows the [roadmap](../maturity-model/roadmap.md) and the DEBMM placement above.
 
-The domain categorization CASE pattern (mapping `event.dataset` to security domains like `endpoint`, `identity`, `cloud`, etc.) varies in completeness across rules. A dedicated data requirements page will standardize the canonical domain list and the `event.dataset` patterns that map to each:
+| Step | DEBMM | Build | Rules | Exit evidence |
+|---|---|---|---|---|
+| 0. Foundations | 0-1 | Building block rules for low-fidelity signals; `lookup-domain-map` populated with the unmapped share tracked; `lookup-identity-alias` from [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md); `lookup-critical-assets`; the triage agent writes `ai-triage`; CI asserts the `Rule Type: Correlation` tag | -- | Unmapped share and unresolved-alias rate under target; tag check green |
+| 1. Entity and risk | 1 | Entity correlation and risk accumulation | 1A, 1B, 1C, 1H, 3A, 3E, then 1F, 3B (7-day path), 3C | Two weeks of re-baselined thresholds; suppression configured; dedup Layer 1 running |
+| 2. Chains | 2 | Known chains, prioritizing exploitation, credential access, identity, and cloud control plane | 2F, 2G, 2I, 5O, 2B, 5B, then 2A, 2C, 2D, 2E, 2H, 5E, 5K | Each rule has a passing positive test ([UC-26](../use-cases/rule-content-engineering/26-continuous-detection-validation.md)); documented FP reduction |
+| 3. Tempo and agent plane | 3 | Machine-speed and AI-agent correlation, shadow mode first | 7A, 7D, 7F, 3B (30-day path), 8A, then 7B, 7C, 7E, 8B, 8C, 8D, 8E | Correlation golden set with an agentic session and a long-gap return; latency SLOs measured |
+| 4. Campaign and novelty | 3 | Multi-entity and baseline-driven rules | 4A, 4B, 6A, 6D, then 6B, 6E, 6I | History and baseline lookups populated for 30+ days; false-merge rate reported |
 
-- `endpoint` — EDR, Windows events, Sysmon
-- `identity` — IdP (Okta, Entra ID, OneLogin, Ping, Auth0)
-- `cloud` — AWS, GCP, Azure, O365
-- `network_fw` — Palo Alto, Fortinet, Checkpoint, generic firewalls
-- `network_ndr` — ExtraHop, Zeek, Suricata
-- `proxy` — Zscaler, Bluecoat, Squid
-- `dns` — DNS query/response logs
-- `email` — Proofpoint, Mimecast, email security
-- `vpn` — VPN authentication and tunnel logs
-- `waf` — Web application firewall logs
-- `dlp` — Data loss prevention events
+**Minimum viable set (8 rules)** for a team starting in 2027: 1A, 1B, 3A, 2F, 2G, 5O, 7A, 8A. It covers the cross-domain view, accumulation, the top initial-access vector (exploitation was the most common initial access vector at 32% in Mandiant's 2025 data; OBSERVED, vendor telemetry, 2026-03-24, [M-Trends 2026](https://cloud.google.com/blog/topics/threat-intelligence/m-trends-2026)), the credential-access cluster agentic operators run, machine tempo, and the agent plane.
 
-This will be a separate reference document linked from this catalog.
+**Performance.** Stagger schedules inside each interval. The 30-day scans (3B, 7F) and the 62-day scan (6I) are the expensive queries; each file states its cost budget. Tempo rules (1-2 minute schedules over 10-15 minute windows) are cheap per run but frequent; keep their prelude filters tight.
 
-### 2. Detection Rule Foundation Requirements
+---
 
-This correlation framework assumes a mature detection rule foundation. For maximum effectiveness, the environment should have:
+## What Elastic Ships Natively vs What This Catalog Adds
 
-- **Vendor prebuilt rules**: All applicable Elastic prebuilt detection rules enabled (400+ rules covering MITRE ATT&CK techniques)
-- **Community rules**: SigmaHQ rules converted to Elastic format (5,000+ rules across Windows, Linux, cloud, network)
-- **LOLRMM**: Living Off the Land Remote Monitoring and Management tool detection rules
-- **Building block rules**: Low-fidelity indicator rules that generate alerts for common activities — these accumulate into meaningful signals via Tier 3 risk scoring
-- **Indicator/building block rules for vendor alerts**: Each vendor alert (IPS signature, AV detection, etc.) should generate a corresponding building block alert with appropriate severity, ensuring all security events are available for correlation
+| Capability | Native in Elastic (verify per version) | This catalog adds |
+|---|---|---|
+| Entity alert clustering | Prebuilt higher-order rules such as "Alerts From Multiple Integrations by User Name" and "Multiple Alerts Involving a User" | Domain diversity via one domain map, canonical identity, NHI routing, closed-alert handling |
+| Risk accumulation | Entity risk scoring, 0-100 from alerts, asset criticality, and privileged-user status; 9.4 moves to ID-based keys on the entity store without migrating history (STANDARD, Elastic docs, 9.4 era, [Elastic](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-risk-scoring)) | Transparent, portable scoring (3A-3E) with a 30-day return path; consume the native score where present |
+| Ordered sequences | EQL sequences with `maxspan` | Cross-domain, multi-hour chains over alerts (Tier 2, Tier 5) |
+| LLM grouping | Attack Discovery, which verifies cited alert IDs before publishing (VENDOR-CLAIM, 2026-08-04, [What's new in 9.5](https://www.elastic.co/blog/whats-new-elastic-9-5-0)) | Deterministic clusters to grade it against for false merges and over-splits |
+| LLM inside the rule | ES|QL `COMPLETION` prebuilt rules (verify against release notes) | Nothing: the gate lives in [UC-39](../use-cases/rule-content-engineering/39-llm-in-the-rule.md) |
+| Tempo and agent plane | GenAI-domain prebuilt rules and agentic-framework rules are appearing in the public corpus | Tiers 7 and 8 as portable correlations with explicit thresholds and tags |
 
-The end goal is that EVERY security-relevant event in the environment generates an alert (building block or standard) in `.internal.alerts-security.alerts-default`, providing the correlation rules with complete visibility.
+Keep native ML, indicator-match, new-terms, and EQL rules: their alerts are correlation input. Replace the simple "multiple alerts involving" rules with CORR-1A and 1B only after the replacements pass their tests.
 
-> **Reference**: For a comprehensive catalog of 12,000+ detection rules from multiple vendors and community sources, see [Threat Detection Explorer](https://threat-detection-explorer.vercel.app/).
+---
 
-### 3. Cross-Rule Deduplication Guidance
+## Related
 
-When multiple correlation rules fire for the same entity in the same time window, downstream consumers (analysts, AI triage tools) need deduplication guidance. This will be documented as a separate section covering:
-
-- Expected overlap between tiers (a user triggering CORR-1A + CORR-2B + CORR-3A simultaneously is correct behavior, not a bug)
-- How AI tools (UC-11, UC-12) should deduplicate and merge correlated clusters
-- Priority ordering when the same entity has alerts from multiple tiers
-
-### 4. ~~Entity Resolution Implementation~~ — COMPLETED
-
-The entity resolution patterns have been applied to all 16 affected rules:
-- **Tier 3** (4 rules): Pattern A (Dual-track) — each rule split into Variant A (User Risk) and Variant B (Host Risk), deployed as two separate Elastic Security rules per correlation.
-- **Tier 4** (7 rules): Pattern B (Typed entity key) — `entity_type + entity_value` composite key replaces `COALESCE(user.name, host.name)`.
-- **Tier 6** (5 rules): Pattern B (Typed entity key) — same approach. CORR-6I uses Transform architecture with a TODO note for future typed entity alignment in the Painless script.
+- [Alert Correlation Patterns](../concepts/alert-correlation-patterns.md) -- design principles behind every rule here.
+- [Cross-rule deduplication](cross-rule-deduplication.md) -- clusters, parent clusters, boundary candidates, false-merge measurement.
+- [Identity resolution pattern](identity-resolution-pattern.md) -- the alias lookup.
+- [Reference architecture](../maturity-model/reference-architecture.md) -- where correlation sits in the 2027 stack.
+- [Validation harness](../concepts/validation-harness.md) -- correlation golden set and emulation run markers.

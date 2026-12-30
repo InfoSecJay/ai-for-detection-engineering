@@ -1,193 +1,207 @@
 # Cross-Rule Deduplication Guidance
 
-The 55-rule [correlation rule catalog](correlation-rule-catalog.md) is intentionally layered. A single entity can trigger Tier 1, Tier 2, Tier 3, and Tier 6 rules simultaneously and that is **correct behavior** — each tier evaluates a different question. But every downstream consumer (analysts, AI triage tools UC-11/UC-12/UC-14, ticketing systems) must decide how to merge or prioritize those overlapping fires. This document is the spec for that.
+The [correlation rule catalog](correlation-rule-catalog.md) is intentionally layered. One entity can fire Tier 1, 2, 3, 6, 7, and 8 rules at once, and that is correct: each tier asks a different question. Every downstream consumer (analysts, the AI use cases [UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md) and [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md), case management, response policy in [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md)) must still decide how to merge or rank overlapping fires. This document is the specification for that layer.
+
+> **Changelog: 2026-12-30** -- 2027 rebuild: fixed 4-hour clusters replaced by adaptive, entity-anchored windows with long-horizon parent clusters; false-merge and over-split measurement on a correlation golden set added; Elastic is the reference implementation; the 2026 multi-vendor implementation list removed; tier priority updated for the surviving tiers and new Tiers 7 and 8; references to retired rules removed; UC-14 references redirected to UC-11; latency budget added. **Absorbed:** the rule-health observations formerly raised by retired Tier 4 rules (alert surge, silent rule reactivation) now belong to [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md), not the analyst queue.
 
 ---
 
 ## Why Overlap Happens by Design
 
-The tiers ask different questions:
+- **Tier 1 (entity-centric)**: is this user, host, IP, or cloud resource active across several domains?
+- **Tier 2 (kill chain)**: is this entity progressing through attack stages?
+- **Tier 3 (risk accumulation)**: has it accumulated enough risk, over hours or weeks?
+- **Tier 4 (meta-correlation)**: are several entities part of one campaign or coordinated activity?
+- **Tier 5 (domain-specific)**: is this a known cross-domain chain?
+- **Tier 6 (novelty)**: is this new for this entity?
+- **Tier 7 (agentic tempo)**: is the activity running at machine tempo, or returning after a gap?
+- **Tier 8 (agent plane)**: did a risky outcome happen under an AI agent's process or configuration?
 
-- **Tier 1 (entity-centric)**: "Is this user/host/IP active across multiple domains?"
-- **Tier 2 (kill chain)**: "Is this entity progressing through attack stages?"
-- **Tier 3 (risk accumulation)**: "Has this entity accumulated enough risk to warrant attention?"
-- **Tier 4 (meta-correlation)**: "Are multiple entities exhibiting coordinated behavior?"
-- **Tier 5 (domain-specific)**: "Is this a known cross-domain attack chain?"
-- **Tier 6 (novelty/anomaly)**: "Is this behavior new for this entity?"
-
-A real intrusion will affirmatively answer several of these at once. Suppressing the overlap by design (e.g., "if Tier 3 fires, suppress Tier 1") loses information. The correct pattern is **emit all fires, deduplicate downstream**.
+A real intrusion answers several at once. Suppressing overlap by design ("if Tier 3 fires, suppress Tier 1") loses information. The pattern is **emit all fires, deduplicate downstream**.
 
 ---
 
 ## Expected Overlap Patterns
 
-These overlaps are the most common and should be treated as a single incident downstream, not multiple.
-
-| Pattern | Description | Recommended Treatment |
+| Pattern | Description | Treatment |
 |---|---|---|
-| **Entity Activity Burst** | CORR-1A/1B + CORR-3A on the same entity in the same window | One incident; CORR-3A's risk score is the headline; CORR-1A's domain breakdown is supporting evidence |
-| **Kill Chain with Risk** | CORR-2A + CORR-3A on the same entity | One incident; CORR-2A's tactic progression is the headline; CORR-3A's score is severity scaling |
-| **Novel Risky Behavior** | CORR-6A + CORR-3A on the same entity | One incident; CORR-6A's novelty drives investigation priority; CORR-3A scales severity |
-| **Domain Chain with Risk** | CORR-5A–5O + CORR-3A on the same entity | One incident; CORR-5x's specific chain (e.g., phishing→endpoint) is the headline |
-| **Campaign Across Entities** | CORR-4A + multiple Tier 1/3 fires for different entities sharing an IOC | One *campaign-level* incident; per-entity Tier 1/3 fires become children |
-| **Coordinated Activity** | CORR-4B + multiple Tier 2 fires across entities | One coordinated-activity incident; per-entity Tier 2 fires become children |
-
-When you see these in production, downstream tools should consolidate, not enumerate.
+| Entity activity burst | CORR-1A or 1B plus CORR-3A on one entity | One cluster; 3A scales severity, 1A gives the domain breakdown |
+| Kill chain with risk | CORR-2x plus CORR-3A or 3E | One cluster; the chain is the headline, risk scales severity |
+| Machine-tempo intrusion | CORR-7A or 7C plus CORR-2x on one host or principal | One cluster; Tier 7 tempo is the headline because it changes the response clock |
+| Agent-mediated outcome | CORR-8x plus Tier 1 or 2 on the same host | One cluster; Tier 8 is the headline, because the remediation target is the agent and its configuration |
+| Novel risky behavior | CORR-6A plus CORR-3A | One cluster; novelty drives priority, risk scales it |
+| Domain chain with risk | CORR-5B, 5E, 5K, or 5O plus CORR-3A | One cluster; the specific chain is the headline |
+| Campaign across entities | CORR-4A plus several per-entity fires sharing an indicator, source, or ASN | One parent cluster; per-entity clusters become children |
+| Coordinated activity | CORR-4B plus several Tier 2 fires across entities | One parent cluster; per-entity chains become children |
+| Phase-separated return | CORR-7F or CORR-3B return path plus an older closed cluster on the same source, identity set, or host | Boundary candidate: link as parent and child, then adjudicate (below) |
 
 ---
 
 ## Deduplication Algorithm
 
-The recommended dedup pattern is **time-windowed entity grouping with tier priority**:
+The 2026 design grouped fires into fixed 4-hour buckets per entity. That over-splits in exactly the case that mattered in 2026: the CyberStrikeAI intrusion paused 14 days between phases, used 8 identities across 4 accounts, and source IP was the only pivot (OBSERVED, AI role inferred, 2026-11-13, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)). It also over-merges: an admin's patching run on a host lands in the same bucket as an intrusion on that host. The 2027 algorithm uses two layers.
+
+**Layer 1 -- entity clusters with adaptive windows.**
 
 ```
-INPUT: Stream of correlation rule fires from CORR-1A through CORR-6J
-OUTPUT: Consolidated incident clusters
+INPUT:  correlation fires (Rule Type: Correlation), each carrying the output contract:
+        entity_type, entity_value, Esql.rule_ids, Esql.technique_ids,
+        Esql.first_seen, Esql.last_seen, Esql.alert_ids, Esql.closed_count, Esql.ai_closed_count
+OUTPUT: entity clusters, parent clusters, boundary candidates
 
-For each fire:
-  1. Extract (entity_type, entity_value, fire_timestamp, tier, rule_id, severity)
-  2. Lookup any open cluster matching (entity_type, entity_value) within last 4 hours
-  3. If a cluster exists:
-       - Append this fire to the cluster
-       - Recompute cluster headline rule (highest-tier rule wins; ties broken by severity)
-       - Recompute cluster severity (max of constituent severities, capped by tier weighting)
-  4. If no cluster exists:
-       - Create a new cluster keyed by (entity_type, entity_value, window_start)
-       - Set headline to this fire
-  5. If this fire is a Tier 4 meta-correlation:
-       - Look for child clusters whose entities appear in this fire's affected_entities
-       - Mark those clusters as children of this Tier 4 cluster (campaign / coordination)
+For each fire (ordered by Esql.first_seen):
+  key = (entity_type, entity_value)            # canonical principal for users, see identity-resolution-pattern.md
+  window = adaptive_window(key)                # default 4h; 24h if a Tier 7 rule fired on key;
+                                               # extends while fires keep arriving within the idle gap
+  If an open cluster for key has last_seen within window:
+      append; recompute headline and severity
+  Else if a closed or older cluster for key exists within 30 days:
+      create a new cluster AND emit a boundary candidate (older_cluster, new_cluster, gap_days)
+  Else:
+      create a new cluster
+  Cluster on the union of Esql.alert_ids as well as the key: two fires citing the same
+  source alert belong together even if their entity keys differ (user vs host).
 ```
 
-**Window**: 4 hours by default. Aligns with the lookback used by most Tier 1/2/5 rules. Tune longer (8h–24h) for slow-moving threats; shorter (1h) for high-velocity environments.
+**Layer 2 -- long-horizon parent clusters.** A parent groups entity clusters that share a source IP or ASN, an identity set (canonical principals linked by the resolver), an intent marker (CORR-7B), or a Tier 4 campaign fire, over 30 days. Parents are cheap to compute because they run over correlation output, not raw events. They are where a 14-day return reconnects to the first phase.
 
-**Entity key**: Use the typed entity key (`entity_type + entity_value`) emitted by Tier 4/6 rules. For Tier 1/2/3/5 rules that emit a single entity field, derive the type from the rule's join key (e.g., CORR-1A → `user`, CORR-1B → `host`). This prevents the COALESCE namespace collision called out in the [catalog](correlation-rule-catalog.md).
+**Boundary candidates go to adjudication, not auto-merge.** A candidate is a pair of clusters that the deterministic layer cannot decide: same entity after a gap, shared source with different identities, two unrelated events on one host. [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) adjudicates these with cited evidence and an analyst approves merges at A1; the deterministic layer never merges a boundary candidate on its own.
+
+**Closed alerts count.** Clusters include fires whose source alerts were closed, including closures by a triage agent (`Esql.ai_closed_count`). Filtering correlation input to open alerts deletes the first phase of a phase-separated campaign.
 
 ---
 
 ## Tier Priority for Headline Selection
 
-When multiple rules fire on the same entity in the same window, the **headline** (the rule that frames the incident in the analyst's queue) is selected by tier priority. The remaining fires become **supporting evidence**, displayed but not duplicated.
-
-| Priority | Tier(s) | Why |
+| Priority | Tier | Why |
 |---|---|---|
-| 1 (highest) | Tier 4 — Meta-correlation | Campaign / coordinated activity overrides per-entity stories |
-| 2 | Tier 5 — Domain-specific chain | Specific known-bad chains carry the most actionable signal |
-| 3 | Tier 2 — Kill chain progression | Multi-stage progression is more actionable than entity activity alone |
-| 4 | Tier 6 — Novelty | Novel behavior demands explanation; pairs well with another tier |
-| 5 | Tier 3 — Risk accumulation | Risk score is best as severity scaling, not the headline |
-| 6 (lowest) | Tier 1 — Entity-centric | Useful as supporting evidence; rarely the right headline alone |
+| 1 | Tier 4 -- Meta-correlation | Campaign or coordination frames per-entity stories |
+| 2 | Tier 8 -- Agent plane | The remediation target is the agent, its configuration, and its credentials |
+| 3 | Tier 7 -- Agentic tempo | Changes the response clock; minutes matter |
+| 4 | Tier 5 -- Domain-specific chain | Specific known-bad chains are directly actionable |
+| 5 | Tier 2 -- Kill chain | Multi-stage progression beats activity alone |
+| 6 | Tier 6 -- Novelty | Needs explanation; pairs with another tier |
+| 7 | Tier 3 -- Risk accumulation | Best as severity scaling, not the headline |
+| 8 | Tier 1 -- Entity-centric | Supporting evidence; rarely the right headline alone |
 
-**Severity scaling**: When Tier 3 fires alongside any other tier, use Tier 3's risk score to **scale** the headline rule's severity, not to replace it. A CORR-2A (kill chain progression) headline with a CORR-3A risk score of 180 → escalate severity to critical even if CORR-2A alone would have rated high.
+**Severity scaling.** When Tier 3 fires alongside another tier, its score scales the headline's severity (for example, a CORR-2A headline with a CORR-3A score of 180 escalates to critical). When Tier 7 fires, the cluster inherits the Tier 7 latency target regardless of headline.
 
 ---
 
 ## When NOT to Deduplicate
 
-Some overlaps are *separate incidents* that happen to share an entity. Do not merge:
+- **Same entity, unrelated stories.** Two clusters on one host with no shared lineage, source, identity link, or marker stay separate even inside the window; this is the over-merge case the boundary step exists for.
+- **Rule-health observations.** Alert surges by rule and silent rule reactivation are detection-engineering signals; route them to [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md), not the analyst queue.
+- **Novelty unrelated to the rest.** A CORR-6A first-time trigger whose rule is unrelated to the other fires is its own observation.
 
-- **Same entity, different time windows** (gap >4h or your tuned window): two distinct incidents
-- **CORR-4F (cross-tenant correlation)** with single-tenant fires: keep CORR-4F as a tenancy-spanning incident, but per-tenant fires remain individually visible to per-tenant analysts
-- **CORR-6A (novel rule firing)** when the novel rule itself is unrelated to other firing rules: the novelty is its own observation, even if the entity is concurrently elsewhere
-- **CORR-4D (alert surge by rule)**: this is a rule-health observation, not an entity observation — keep it on the rule-tuning queue, not the analyst queue
+---
+
+## Measuring Dedup Quality: False Merges and Over-Splits
+
+A dedup layer that cannot report its own error rates is not ready to feed an AI consumer. There are no published false-merge rates for alert grouping, vendor or academic (PRACTITIONER-OPINION, 2026, [arXiv 2509.12923](https://arxiv.org/html/2509.12923v2); [Xurrent](https://www.xurrent.com/blog/your-alerts-know-theyre-related-they-still-cant-tell-you-why)). Measure your own.
+
+1. **Build a correlation golden set.** Labeled incidents with known membership: emulation runs with run markers ([UC-26](../use-cases/rule-content-engineering/26-continuous-detection-validation.md)), replayed past incidents, and decoys (a patching run on an attacked host, a human-paced operator, a benign coding agent). Include at least one phase-separated case with a gap longer than your default window. Elastic graded models on Attack Discovery over 8 seeded intrusions, scoring whether they grouped alerts without merging or over-splitting (VENDOR-CLAIM, 2026-08-05, [Elastic Security Labs](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)); the same shape works for a deterministic layer.
+2. **Score pairwise.** For every pair of alerts in the set: false merge = clustered together but belong to different incidents; over-split = in different clusters but belong to one incident. Report both rates, per pattern.
+3. **Grade deterministic and AI layers on the same set.** Layer 1 and 2 alone, then with UC-12 adjudication, then the platform's own grouping (for example, Attack Discovery). Promotion and demotion follow the evidence in [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) and the [validation harness](../concepts/validation-harness.md).
+4. **Treat a production false merge that hid an incident as a regression**, re-run the golden set after any change to rules, windows, identity resolution, model, or prompt.
+
+---
+
+## Latency Budget
+
+Dedup sits between correlation and response, so its delay adds to everything downstream. Corelight argues SIEM pipelines carry about 15 minutes of latency against AI-driven attackers (VENDOR-CLAIM, 2026-12-07, [The Hacker News](https://thehackernews.com/2026/12/the-detection-gap-ai-driven-attackers.html)); Elastic observed peaks of about 33 alerts per minute from agentic sessions (OBSERVED, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). Set a separate latency target for clusters with a Tier 7 or Tier 8 fire, measure fire-to-cluster time, and let endpoint-local response act without waiting for the cluster where policy allows ([UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md)).
 
 ---
 
 ## Consumption by AI Use Cases
 
-The dedup output feeds three AI use cases. Each consumes the consolidated cluster differently.
-
 ### UC-11 (LLM Triage Verdicts)
 
-**Input**: One cluster per analyst-facing item. Pass:
-- The headline rule's name, description, severity, MITRE mapping
-- All supporting fires (rule names, severities, timestamps) as a list
-- The entity (typed) and its enrichment (CMDB, identity, asset criticality)
-- The shared field values across fires (hosts, IPs, processes, hashes)
-
-**Do not** pass each fire as a separate triage item. The model will produce N inconsistent verdicts.
+One cluster per analyst-facing item: headline rule, description, severity, ATT&CK technique IDs; supporting fires as a list; the typed entity and its enrichment (identity class, criticality, exposure); shared field values. Do not pass each fire separately; the model will produce inconsistent verdicts. Investigation tool-call budgets are set per cluster, not per fire.
 
 ### UC-12 (Alert Cluster Narrative Synthesis)
 
-**Input**: The full cluster, including all fires, as a structured record. UC-12 specifically narrates *across* fires; deduplication should preserve, not collapse, the per-fire detail. Pass:
-- Cluster ID, window, primary entity
-- Ordered list of fires (rule, timestamp, tactic, severity, supporting fields)
-- Tier 4 parent reference if this cluster is a child of a campaign
+The full cluster with per-fire detail preserved, the parent reference, and the boundary candidates touching it. UC-12 narrates across fires and adjudicates boundaries; dedup gives it the chapter list and the open questions.
 
-UC-12's job is to tell the story; dedup gives it the chapter list.
+### UC-38 (Reversibility-Gated Response)
 
-### UC-14 (Agentic Investigation)
-
-**Input**: One investigation per cluster, with the cluster's headline and supporting fires as the starting context. The agent then pivots into deterministic enrichment and SIEM queries. Tool-call budgets should be set per cluster, not per fire.
+The cluster's headline tier, severity, latency class, and entity list are the inputs to the response policy. A cluster is the unit of containment, so a false merge can widen a containment action; another reason to measure it.
 
 ---
 
-## Implementation Reference
+## Elastic Reference Implementation
 
-A reference implementation lives outside this catalog (it depends on your stream-processing platform — Kafka Streams, Flink, Logstash, Lambda, etc.). The minimum viable implementation is a 50-line stateful aggregator keyed on `(entity_type, entity_value, window_bucket)`.
+Elastic is the reference SIEM in this repo; the pattern ports to any platform that can query its own alerts.
 
-**Pseudocode reference**:
+1. **Correlation rules emit the output contract.** Every catalog rule tags itself `Rule Type: Correlation` and emits `entity_type`, `entity_value`, `Esql.alert_ids`, and the other contract fields, so dedup can run as queries over `.alerts-security.alerts-*` filtered to correlation alerts. The tag test is multivalue-safe (`MV_CONCAT` into a pipe-wrapped string, then `LIKE`), as defined in the [catalog conventions](correlation-rule-catalog.md#conventions). Tier 7 and Tier 8 base detections that read raw events (CORR-7C, 7D, 7E, 8B Variant A, 8C, and the Layer 1 rules of 8D and 8E) are deliberately not tagged; they are inputs to correlation, not fires to deduplicate.
+2. **Layer 1 as ES|QL.** A scheduled query groups correlation alerts by `entity_type, entity_value` over 24 hours and writes cluster records. Unvalidated design -- test before production:
+
+```esql
+FROM .alerts-security.alerts-*
+| WHERE @timestamp > NOW() - 24 HOURS
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|")
+| WHERE rule_tags LIKE "*|Rule Type: Correlation|*"
+    AND entity_type IS NOT NULL AND entity_value IS NOT NULL
+| STATS
+    cluster_first = MIN(@timestamp),
+    cluster_last = MAX(@timestamp),
+    fire_count = COUNT(*),
+    rule_ids = VALUES(kibana.alert.rule.rule_id),
+    families = VALUES(kibana.alert.rule.tags),
+    max_risk = MAX(kibana.alert.risk_score),
+    correlation_alert_ids = VALUES(kibana.alert.uuid)
+  BY entity_type, entity_value
+| WHERE fire_count >= 2
+| SORT max_risk DESC
+```
+
+   `entity_type` and `entity_value` must be mapped on the alerts index (they are ES|QL rule output columns; confirm they persist on the alert document in your version, otherwise copy them into a mapped field such as a custom `labels` field).
+3. **Layer 2 and boundary candidates.** A second scheduled query over 30 days groups correlation alerts by source IP, ASN, or canonical identity set and flags pairs separated by a gap; the UC-12 boundary-candidate query is a worked example.
+4. **Orchestration.** An Elastic Workflow attaches cluster members to one case, sets the case severity from the headline rule, calls an Agent Builder agent for boundary adjudication with read-only tools, and asks an analyst to approve merges (as described in [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md)). Verify Workflows and Agent Builder availability against your stack version.
+5. **Native grouping alongside.** Attack Discovery produces its own LLM-grouped scenarios and verifies every cited alert ID before publishing (VENDOR-CLAIM, 2026-08-04, [What's new in 9.5](https://www.elastic.co/blog/whats-new-elastic-9-5-0)). Run it alongside the deterministic layer and grade both on the golden set rather than choosing one by assumption.
+
+A minimal stateful aggregator for platforms without these features, in pseudocode:
 
 ```python
-# Pseudocode — adapt to your stream processor
-WINDOW_HOURS = 4
+# Pseudocode -- adapt to your stream processor
+DEFAULT_WINDOW_H = 4
+TEMPO_WINDOW_H = 24
+RETURN_LOOKBACK_D = 30
 
-def cluster_fires(fires):
-    clusters = {}
-    for fire in sorted(fires, key=lambda f: f.timestamp):
-        key = (fire.entity_type, fire.entity_value, bucket(fire.timestamp, WINDOW_HOURS))
-        if key in clusters:
-            clusters[key].append(fire)
-        else:
-            clusters[key] = [fire]
-    return [build_cluster(fires) for fires in clusters.values()]
+def assign(fire, clusters, boundary_candidates):
+    key = (fire.entity_type, fire.entity_value)
+    window = TEMPO_WINDOW_H if fire.tier == 7 or any_tier7(clusters.get(key)) else DEFAULT_WINDOW_H
+    current = latest_cluster(clusters, key)
+    if current and hours_between(current.last_seen, fire.first_seen) <= window:
+        current.add(fire)
+    else:
+        new = clusters.new(key, fire)
+        if current and days_between(current.last_seen, fire.first_seen) <= RETURN_LOOKBACK_D:
+            boundary_candidates.append((current.id, new.id, days_between(current.last_seen, fire.first_seen)))
+    merge_on_shared_alert_ids(clusters, fire.alert_ids)   # same source alert -> same cluster
 
-def build_cluster(fires):
-    headline = max(fires, key=lambda f: (TIER_PRIORITY[f.tier], SEVERITY_RANK[f.severity]))
-    risk_scaling = max((f.risk_score for f in fires if f.tier == 3), default=None)
-    severity = scale_severity(headline.severity, risk_scaling)
-    return Cluster(
-        id=hash((headline.entity_type, headline.entity_value, headline.window_start)),
-        headline=headline,
-        supporting=[f for f in fires if f != headline],
-        severity=severity,
-        entities={(f.entity_type, f.entity_value) for f in fires},
-    )
+def headline(cluster):
+    return max(cluster.fires, key=lambda f: (TIER_PRIORITY[f.tier], SEVERITY_RANK[f.severity]))
 ```
 
 ---
 
 ## Open Questions
 
-These are deliberately not answered here because they're environment-specific:
+Environment-specific; document local answers in your runbook.
 
-1. **Cross-entity merging**: When CORR-1A fires for a user AND CORR-1B fires for the same user's primary host, should those be one cluster or two? Answer depends on the strength of your identity-host binding (see [identity-resolution-pattern.md](identity-resolution-pattern.md)).
-2. **Tier 4 child window**: How far back should a CORR-4A campaign fire look for matching child Tier 1/3 clusters? 24h is a reasonable default; longer for slow campaigns.
-3. **Suppression after-action**: Should a closed cluster suppress new fires on the same entity for a cool-down period? Recommend no — suppression hides re-attack — but flag re-fires within 24h as "recurrence" in the analyst UI.
-
-Document your local answers in your operations runbook, not here.
-
-## Vendor Implementations (2026)
-
-Cross-rule deduplication is increasingly a built-in capability rather than an exercise the SOC team writes from scratch. Reference implementations:
-
-- **Microsoft Sentinel graph (preview, 2026)** — graph-based entity correlation across alerts, with shared-entity grouping built in. Pairs with Sentinel MCP for agentic consumption.
-- **Microsoft Defender XDR Incident clustering** -- automatic correlation of related alerts into incidents, with the Sentinel-into-Defender consolidation (cutover moved from July 1, 2026 to March 31, 2027) making this the default for unified deployments.
-- **Splunk Risk-Based Alerting (RBA)** — the original two-layer pattern (risk index + Risk Notable) effectively performs cross-rule consolidation by entity risk score.
-- **Elastic Attack Discovery** — produces named "threat scenarios" that bundle multiple alerts into a single narrative, conceptually similar to the cluster output here.
-- **Anvilogic Threat Scenarios** — visual cross-SIEM correlation with cluster-level outputs.
-
-If your environment uses one of these natively, the cross-rule dedup spec here is the *contract* between the correlation rule layer and the AI consumer layer (UC-11/UC-12/UC-14). The implementation can be either custom (per the algorithm above) or vendor-native — what matters is that downstream AI consumers receive consolidated clusters, not raw fires.
+1. **User and host merging.** CORR-1A on a user and CORR-1B on that user's primary host: one cluster or two? Depends on the strength of the identity-to-host binding ([identity-resolution-pattern.md](identity-resolution-pattern.md)); the shared-alert-ID rule merges them when they cite the same source alerts.
+2. **Parent window.** 30 days covers the observed 14-day return; longer gaps need a cost decision.
+3. **Suppression after closure.** Do not suppress re-fires on a closed cluster; flag them as recurrence and emit a boundary candidate.
 
 ---
 
 ## Validation
 
-Before deploying dedup logic to production:
+1. Replay 30 days of correlation fires; compare cluster count to fire count and report the reduction.
+2. Score false merges and over-splits on the correlation golden set, per pattern, for Layer 1, Layer 1 plus 2, and with adjudication.
+3. Confirm a phase-separated golden case (gap longer than the default window) lands in one parent cluster with a boundary candidate.
+4. Confirm a decoy (patching on an attacked host) stays a separate cluster.
+5. Measure fire-to-cluster latency against the Tier 7 target.
 
-1. **Replay 30 days of historical fires** through the algorithm. Compare cluster count to fire count — expect a 3–10× reduction depending on your environment.
-2. **Sample 50 clusters** and have a senior DE confirm the headline selection makes sense.
-3. **Check Tier 4 parenting**: ensure campaign-level clusters correctly absorb their constituent per-entity clusters.
-4. **Stress-test**: simulate a realistic intrusion chain (red-team replay or Caldera scenario) — confirm the resulting cluster contains all relevant fires with correct headline and severity.
-
-If any of those fail, fix the dedup logic before exposing it to UC-11/UC-12/UC-14.
+If any of these fail, fix the dedup logic before exposing it to UC-11, UC-12, or UC-38.

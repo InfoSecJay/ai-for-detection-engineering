@@ -1,139 +1,187 @@
-# First-Time Rule Trigger for Entity
+# First-Time Rule Trigger or Domain for Entity
 
 ---
 
 ## Metadata
 
 - **Rule ID:** `CORR-6A`
-- **Tier:** 6 — Novelty and Anomaly Detection
+- **Tier:** 6 -- Novelty and Anomaly Detection (family F5 Novelty; DEBMM Tier 3 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect entities (users or hosts) triggering detection rules they have never triggered before. A user who has worked at the company for two years and suddenly fires a "Credential Dumping via LSASS" rule for the first time is far more suspicious than a pentester's lab machine that fires it weekly. This rule surfaces the novelty signal that raw alert volume ignores.
-- **Join Key(s):** `entity_type + entity_value (typed composite key)` + `kibana.alert.rule.name`
-- **Lookback:** 24 hours
+- **Description:** Detect established entities (users or hosts) that, within 24 hours, trigger a detection rule they have never triggered before, or appear in a detection domain they have never appeared in before (for example, a user who has only ever produced identity-provider alerts now producing endpoint alerts). Novelty is weighted by severity and asset criticality, and entities too new to have a history are held back so they do not flood the queue.
+- **Join Key(s):** `entity_type` + `entity_value`, with `kibana.alert.rule.rule_id` (rule novelty) and `domain_category` (domain novelty)
+- **Lookback:** 24 hours (history: 90 days, precomputed)
 - **Schedule:** Every 30 minutes
 - **Priority:** P2
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F5`
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Maturity:** DEBMM Tier 3 (advanced coverage; depends on Tier 2 history precompute). Deterministic. AI layer: triage consumes the novelty fields as context ([UC-11](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md), [entity behavior profile](../../concepts/entity-behavior-profile.md)).
+- **Alert suppression:** per `entity_value` for 24 hours.
+- **Latency SLO:** event to correlation alert under 30 minutes.
+- **Absorbed:** CORR-6H (first-time cross-domain link). The rule file is deleted; its ID is never reused.
 
 ## Query
 
+> Unvalidated design for the 2027 rebuild -- parse and test against your own alert index before production. Thresholds are hypotheses.
+
 ```esql
-FROM .internal.alerts-security.alerts-default
+FROM .alerts-security.alerts-*
 | WHERE @timestamp > NOW() - 24 HOURS
-    AND kibana.alert.workflow_status == "open"
     AND (user.name IS NOT NULL OR host.name IS NOT NULL)
+// Closed alerts are NOT filtered out. A novel alert closed by a triage agent is still novel.
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| LOOKUP JOIN lookup-domain-map ON event.dataset
 | EVAL
-    entity_type = CASE(
-        user.name IS NOT NULL, "user",
-        host.name IS NOT NULL, "host",
-        "unknown"
-    ),
-    entity_value = CASE(
-        user.name IS NOT NULL, user.name,
-        host.name IS NOT NULL, host.name,
-        "unknown"
-    ),
-    rule_name = kibana.alert.rule.name,
+    domain_category = COALESCE(domain_category, "unmapped"),
+    entity_type = CASE(user.name IS NOT NULL, "user", "host"),
+    entity_value = CASE(user.name IS NOT NULL, user.name, host.name),
+    entity_ref = CONCAT(entity_type, ":", entity_value)
+// One history index, three key shapes. Each join is followed by a rename so the next join can add its own value.
+// Rule IDs, not names: a renamed rule keeps its history.
+| EVAL history_key = CONCAT("rule|", entity_ref, "|", kibana.alert.rule.rule_id)
+| LOOKUP JOIN lookup-entity-history ON history_key
+| RENAME history.first_seen AS rule_first_seen
+| EVAL history_key = CONCAT("domain|", entity_ref, "|", domain_category)
+| LOOKUP JOIN lookup-entity-history ON history_key
+| RENAME history.first_seen AS domain_first_seen
+| EVAL history_key = CONCAT("entity|", entity_ref)
+| LOOKUP JOIN lookup-entity-history ON history_key
+| RENAME history.first_seen AS entity_first_seen
+// Hold back entities younger than 14 days: every rule is "new" for them.
+| WHERE entity_first_seen IS NOT NULL AND entity_first_seen < NOW() - 14 DAYS
+| EVAL
+    is_novel_rule = CASE(rule_first_seen IS NULL, 1, 0),
+    is_novel_domain = CASE(domain_first_seen IS NULL AND domain_category != "unmapped", 1, 0),
+    novel_rule_id = CASE(rule_first_seen IS NULL, kibana.alert.rule.rule_id, NULL),
+    novel_domain = CASE(domain_first_seen IS NULL AND domain_category != "unmapped", domain_category, NULL),
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3, 1
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3,
+        1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor),
-    is_high_or_critical = CASE(
-        signal.rule.severity IN ("high", "critical")
-            AND kibana.alert.rule.building_block_type IS NULL, 1, 0
-    )
-| LOOKUP JOIN lookup-entity-history ON entity_value, rule_name
-| WHERE last_seen_date IS NULL
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    status_factor = CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    alert_risk = severity_weight * bbr_factor * status_factor
+| WHERE is_novel_rule == 1 OR is_novel_domain == 1
 | STATS
-    Esql.novel_rules = COUNT_DISTINCT(kibana.alert.rule.name),
+    Esql.novel_rules = COUNT_DISTINCT(novel_rule_id),
+    Esql.novel_rule_ids = VALUES(novel_rule_id),
+    Esql.novel_domains = VALUES(novel_domain),
+    Esql.novel_domain_count = COUNT_DISTINCT(novel_domain),
     Esql.alert_count = COUNT(*),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
     Esql.risk_score = SUM(alert_risk),
     Esql.max_severity = MAX(severity_weight),
-    Esql.high_critical_count = SUM(is_high_or_critical),
-    Esql.first_seen = MIN(@timestamp),
-    Esql.last_seen = MAX(@timestamp),
-    Esql.novel_rule_names = VALUES(kibana.alert.rule.name),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.tactic_count = COUNT_DISTINCT(kibana.alert.rule.threat.tactic.name),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
+    Esql.rule_names = VALUES(kibana.alert.rule.name),
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.tactic_ids = VALUES(kibana.alert.rule.threat.tactic.id),
     Esql.host_values = VALUES(host.name),
-    Esql.data_sources = VALUES(event.dataset)
+    Esql.entity_first_seen = MIN(entity_first_seen),
+    Esql.alert_ids = VALUES(kibana.alert.uuid),
+    Esql.first_seen = MIN(@timestamp),
+    Esql.last_seen = MAX(@timestamp)
   BY entity_type, entity_value
-| WHERE Esql.novel_rules >= 1
+// Asset criticality weighting (hosts and privileged users listed by name).
+| RENAME entity_value AS entity_name
+| LOOKUP JOIN lookup-critical-assets ON entity_name
+| RENAME entity_name AS entity_value
 | EVAL
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
+    Esql.asset_criticality = COALESCE(asset.criticality, "standard"),
+    Esql.novelty_score = ROUND(Esql.risk_score
+        * CASE(Esql.novel_domain_count >= 1, 1.5, 1.0)
+        * CASE(asset.criticality == "critical", 1.5, asset.criticality == "high", 1.2, 1.0)),
     Esql.correlation_severity = CASE(
         Esql.novel_rules >= 3 AND Esql.max_severity >= 15, "critical",
-        Esql.novel_rules >= 2, "high",
-        Esql.novel_rules >= 1 AND Esql.max_severity >= 15, "high",
+        Esql.novel_domain_count >= 1 AND Esql.max_severity >= 15 AND asset.criticality IN ("critical", "high"), "critical",
+        Esql.novel_rules >= 2 OR Esql.novel_domain_count >= 2, "high",
+        Esql.max_severity >= 15, "high",
         "medium"
     ),
     Esql.description = CONCAT(
         "Entity ", entity_type, ":", entity_value,
-        " triggered ", TO_STRING(Esql.novel_rules), " NEVER-BEFORE-SEEN rules",
-        " | Risk: ", TO_STRING(Esql.risk_score),
-        " | ", TO_STRING(Esql.alert_count), " novel alerts",
-        " | ", TO_STRING(Esql.tactic_count), " tactics",
-        " | Window: ", TO_STRING(Esql.first_seen), " to ", TO_STRING(Esql.last_seen)
+        " | ", TO_STRING(Esql.novel_rules), " first-time rules",
+        " | New domains: ", COALESCE(MV_CONCAT(Esql.novel_domains, ","), "none"),
+        " | Criticality: ", Esql.asset_criticality,
+        " | ", TO_STRING(Esql.alert_count), " novel alerts (", TO_STRING(Esql.ai_closed_count), " closed by triage agent)",
+        " | Score: ", TO_STRING(Esql.novelty_score)
     )
-| SORT Esql.risk_score DESC
+| SORT Esql.novelty_score DESC
 | LIMIT 50
 ```
 
 ## Strategy
 
-Aggregates all open alerts by entity within a 24-hour window. Each alert's rule name is checked against `lookup-entity-history` using `LOOKUP JOIN` to determine whether this entity has ever triggered this specific rule before. Alerts where `last_seen_date IS NULL` (no historical record) are flagged as novel. The rule then counts how many distinct novel rules each entity has triggered, computes a weighted risk score, and applies severity based on the count and severity of novel rule triggers.
+Each alert is checked against one precomputed history index under three key shapes: has this entity triggered this rule ID before, has it appeared in this domain before, and how old is the entity. The single-index, three-key pattern uses one-field LOOKUP JOINs, so it runs on Elastic 9.1 without the multi-field join (multi-field LOOKUP JOIN arrived in 9.2; verify against release notes before relying on it). Keying on `kibana.alert.rule.rule_id` instead of the rule name removes the old "renamed rule looks novel everywhere" blind spot.
+
+The old CORR-6H (first-time cross-domain link) is the domain branch. Its multivalued `IN (known_domains)` comparison was not reliable ES|QL; one history row per entity-domain pair replaces it.
+
+**When you do not need this rule.** Elastic's `new_terms` rule type detects a never-before-seen value combination over a history window natively. A `new_terms` rule over the alerts index with fields `host.name` and `kibana.alert.rule.rule_id` covers the simple single-pair case with no history index to maintain. Keep CORR-6A for what `new_terms` does not do here: combine rule and domain novelty, hold back young entities, and weight by asset criticality. Verify on your version that a rule may query the alerts index and how long its history window can be.
+
+Novelty is a weak signal on its own and gets weaker against agentic operators, whose post-exploitation is ordinary technique at machine tempo (OBSERVED, vendor telemetry, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). Its value is as context: a first-ever credential-access rule on a long-lived server is worth a look, and it gives triage something an LLM cannot infer from a single alert.
 
 ## Severity Logic
 
 | Condition | Severity |
 |-----------|----------|
-| 3+ novel rules AND at least one high/critical severity alert | Critical |
-| 2+ novel rules | High |
-| 1 novel rule AND at least one high/critical severity alert | High |
-| 1 novel rule with medium or lower severity | Medium |
+| 3+ first-time rules with at least one high or critical alert | Critical |
+| First-time domain with a high or critical alert on a critical or high asset | Critical |
+| 2+ first-time rules, or 2+ first-time domains | High |
+| Any novelty with a high or critical alert | High |
+| Any other novelty | Medium |
 
 ## Notes
 
 - **Blind Spots:**
-  - **New entities**: Any entity with no history in `lookup-entity-history` will have every rule appear as novel. New employees, newly provisioned systems, and recently onboarded hosts will generate a flood of false positives until their baseline is established.
-  - **Lookup index staleness**: If `lookup-entity-history` is not updated regularly (recommended: daily), recently seen rule-entity pairs will be treated as novel.
-  - **Rule renames**: If a detection rule is renamed, the new name has no history. All entities triggering the renamed rule will appear novel.
+  - **Young entities.** Entities first seen in the last 14 days are deliberately excluded. An attacker-created account is young by definition; CORR-1H (non-human identity correlation) and the Tier 7 short-lived account churn rule in the [catalog](../correlation-rule-catalog.md) cover that case.
+  - **History staleness.** If the history index is not refreshed daily, recently seen pairs look novel.
+  - **Rules that fire everywhere.** A broad rule with long history for every entity can never be novel; that is correct behavior, not a gap.
 
 - **False Positives:**
-  - **New employees**: First week of employment generates novel triggers across all rule types. Mitigation: suppress entities with account creation date < 14 days (requires enrichment from HR/IAM system).
-  - **New systems being onboarded**: Fresh deployments trigger endpoint rules for the first time. Mitigation: suppress hosts with first-seen date < 7 days in asset inventory.
-  - **Recently deployed detection rules**: A new rule has no history for any entity. Every trigger is "novel." Mitigation: exclude rules deployed within the last 7 days using a rule deployment date lookup or tagging convention.
+  - **Newly deployed rules.** A new rule ID has no history for anyone. Mitigation: exclude rule IDs deployed in the last 7 days via the rule registry, or seed history from the rule's test run.
+  - **New data source onboarding.** A new integration makes every entity appear in a "new" domain. Mitigation: refresh the domain history immediately after onboarding ([UC-27](../../use-cases/rule-content-engineering/27-log-source-onboarding.md)).
+  - **Role changes.** A user moved to a cloud team appears in the cloud domain. Mitigation: refresh history from the identity lifecycle feed on role change.
+  - **Coding agents on developer hosts.** A new agent version trips rules the host never triggered. Mitigation: tune known-good agent signatures in the base rules ([UC-25](../../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md)); do not exempt hosts by parent process here.
 
 - **Tuning:**
-  1. `novel_rules` threshold (default: 1) -- increase to 2 if new-rule deployments are frequent
-  2. Add a minimum `alert_risk` threshold to filter out low-severity novel triggers
-  3. Exclude specific rule names known to fire broadly after deployment
-  4. Consider adding an entity age filter (suppress entities less than 14 days old)
-  5. Update `lookup-entity-history` daily via a scheduled transform or scripted pipeline
+  1. **Entity age gate** (default: 14 days).
+  2. **novel_rules threshold** for critical (default: 3).
+  3. **Domain transitions** -- weight identity-to-endpoint and endpoint-to-cloud higher than cloud-to-identity if your history supports it; record the matrix in the rule description.
+  4. **History window** (default: 90 days) -- longer windows reduce noise and increase storage.
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Lookup Index**: `lookup-entity-history` (fields: `entity`, `rule_name`, `last_seen_date`, `first_seen`, `known_domains`)
-- **Required fields**: `user.name`, `host.name`, `kibana.alert.rule.name`, `signal.rule.severity`, `kibana.alert.rule.building_block_type`, `kibana.alert.workflow_status`, `@timestamp`, `event.dataset`, `kibana.alert.rule.threat.tactic.name`
-- **Minimum volume**: At least 30 days of historical data in lookup-entity-history for meaningful novelty detection
+- **Index**: `.alerts-security.alerts-*`
+- **Required fields**: `user.name`, `host.name`, `event.dataset`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.rule.threat.tactic.id`, `kibana.alert.uuid`, `@timestamp`
+- **Platform**: Elastic 9.x (LOOKUP JOIN GA in 8.19/9.1)
+- **Minimum volume**: 30+ days of history before enabling; 90 days recommended
 
 ## Dependencies
 
-- **Required**: `lookup-entity-history` -- must be populated and maintained with historical entity-rule associations
-- **Optional**: `lookup-critical-assets` for severity escalation on critical assets
+- **Required**: `lookup-domain-map`, `lookup-critical-assets` (schemas in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
+- **Required**: `lookup-entity-history` (index mode `lookup`) with `history_key` (keyword) and `history.first_seen` (date). Rows have three key shapes: `rule|<type>:<value>|<rule_id>`, `domain|<type>:<value>|<domain>`, `entity|<type>:<value>`. Populate daily with a plain pivot transform over 90 days of alerts (group by user, host, rule ID, domain; `min(@timestamp)`), with an ingest pipeline on the destination that builds `history_key`. No scripted metrics are needed. This replaces the old `entity_value`, `rule_name`, `known_domains` schema; the catalog lookup table must be updated to match.
 
 ## Validation
 
-Trigger a detection rule against a host that has never fired that specific rule. For example:
-1. Identify a workstation that has never triggered "Suspicious PowerShell Execution"
-2. Execute a benign PowerShell download cradle on that workstation
-3. Verify the rule fires and CORR-6A surfaces the entity with `Esql.novel_rules >= 1`
-4. Confirm that a host which has historically triggered that same rule does NOT appear in CORR-6A results
+1. Pick host `WS-FINANCE-04`, first seen more than 14 days ago, that has never triggered a given PowerShell download-cradle rule. Trigger it. Expect a row with `Esql.novel_rules >= 1`.
+2. Trigger the same rule on a host that has triggered it before. Expect no row for that host.
+3. Produce an endpoint alert for user `CORP\jsmith`, whose history is identity-only. Expect `Esql.novel_domains` to contain `endpoint`.
+4. Produce an alert for an entity first seen 3 days ago. Expect no row.
+5. Close the step 1 alert by the triage agent (workflow tag `ai-triage`) before the run. Expect the row to still appear with `Esql.ai_closed_count == 1`.
 
 ## Elastic Comparison
 
-Elastic does not ship a "first-time rule trigger per entity" correlation rule. The closest feature is the Risk Score engine, which accumulates risk over time but does not flag novelty. Elastic's ML anomaly detection jobs can detect unusual rule firing patterns but require ML node capacity and are not deterministic. CORR-6A provides deterministic, explainable novelty detection without ML infrastructure.
+Elastic's `new_terms` rule type covers single-pair novelty natively (see Strategy), and Elastic ML jobs cover statistical rarity in raw events. CORR-6A adds the combined rule-and-domain view over alerts, with an entity age gate and criticality weighting, deterministically.
+
+## Changelog
+
+Changelog: 2026-12-30 -- Absorbed CORR-6H as the domain-novelty branch; rule identity moved from name to `rule_id`; single-index three-key history replaces the multi-field join and the multivalued `IN` comparison; entity age gate and criticality weighting added; native `new_terms` alternative documented; closed alerts counted with `Esql.ai_closed_count`; generic domain lookup; `kibana.alert.severity` replaces `signal.rule.severity`; tactic IDs replace display names; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions: correlation output excluded by the `Rule Type: Correlation` tag, triage-agent closures identified by the `ai-triage` workflow tag, one identity alias lookup (`lookup-identity-alias`), pipe-delimited ID tokens, standard metadata lines.

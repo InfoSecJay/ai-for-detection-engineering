@@ -43,7 +43,7 @@ Query it through the `.alerts-security.alerts-default` alias. Higher-order rules
 | `@timestamp` | Alert creation timestamp; the gap to `kibana.alert.original_time` is the event-to-alert latency |
 | `kibana.alert.workflow_status` | Alert status: open, acknowledged, closed |
 | `kibana.alert.workflow_reason` | Closing reason, where the version supports it (verify against your release) |
-| `kibana.alert.workflow_user` | User that last changed the workflow status (verify against your release) |
+| `kibana.alert.workflow_user` | User that last changed the workflow status (verify against your release). Population varies with version and API-key use, so the correlation catalog identifies agent closures by the `ai-triage` workflow tag instead |
 
 Two cross-cutting rules for AI-era use:
 

@@ -5,135 +5,183 @@
 ## Metadata
 
 - **Rule ID:** `CORR-6E`
-- **Tier:** 6 — Novelty and Anomaly Detection
+- **Tier:** 6 -- Novelty and Anomaly Detection (family F5 Novelty; DEBMM Tier 3 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect alerts involving processes (identified by SHA-256 hash) that have never been observed on the triggering host's group before. A process hash seen on 500 workstations in the sales department is normal. That same hash appearing on a domain controller for the first time -- while also triggering a detection rule -- is a strong indicator of lateral movement or unauthorized software deployment.
-- **Join Key(s):** `host.name` + `process.hash.sha256`
-- **Lookback:** 24 hours
+- **Description:** Detect endpoint alerts whose process has never been seen on that host before, judged two ways: by process identity (lowercased name plus code-signing subject, or "unsigned") and by SHA-256 hash. A process identity new to a host -- especially an unsigned one on a server -- that also triggers a detection rule is a strong lead for lateral movement or unauthorized tooling. Hash novelty alone is kept but weighted down, because rebuilt payloads make every hash new.
+- **Join Key(s):** `host.name` + process identity; `host.name` + `process.hash.sha256`
+- **Lookback:** 24 hours (baseline: 30+ days of raw process telemetry, precomputed)
 - **Schedule:** Every 30 minutes
 - **Priority:** P2
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F5`
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Maturity:** DEBMM Tier 3 (novelty; depends on a raw-telemetry baseline, which is a Tier 2 data-engineering deliverable). Deterministic. AI layer: triage context ([UC-11](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md)).
+- **Alert suppression:** per `host.name` for 12 hours.
+- **Latency SLO:** event to correlation alert under 30 minutes.
+- **Absorbed:** none.
 
 ## Query
 
+> Unvalidated design for the 2027 rebuild -- parse and test against your own alert index before production. Thresholds are hypotheses.
+
 ```esql
-FROM .internal.alerts-security.alerts-default
+FROM .alerts-security.alerts-*
 | WHERE @timestamp > NOW() - 24 HOURS
-    AND kibana.alert.workflow_status == "open"
     AND host.name IS NOT NULL
-    AND process.hash.sha256 IS NOT NULL
-    AND NOT process.hash.sha256 IN (
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    )
-    AND (
-        event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-        OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*"
-        OR event.dataset LIKE "microsoft-defender*" OR event.dataset LIKE "crowdstrike*"
-        OR event.dataset LIKE "carbon_black*"
-    )
+    AND process.name IS NOT NULL
+// Closed alerts are NOT filtered out. A triage agent closing an alert must not hide it from correlation.
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| LOOKUP JOIN lookup-domain-map ON event.dataset
+| WHERE domain_category == "endpoint"
 | EVAL
+    signer = COALESCE(process.code_signature.subject_name, "unsigned"),
+    is_unsigned = CASE(process.code_signature.subject_name IS NULL OR process.code_signature.trusted == false, 1, 0)
+// One baseline index, two key shapes, renamed between joins.
+| EVAL baseline_key = CONCAT("proc|", host.name, "|", TO_LOWER(process.name), "|", signer)
+| LOOKUP JOIN lookup-process-baselines ON baseline_key
+| RENAME baseline.first_seen AS proc_first_seen
+| EVAL baseline_key = CONCAT("hash|", host.name, "|", COALESCE(process.hash.sha256, "none"))
+| LOOKUP JOIN lookup-process-baselines ON baseline_key
+| RENAME baseline.first_seen AS hash_first_seen
+| EVAL baseline_key = CONCAT("host|", host.name)
+| LOOKUP JOIN lookup-process-baselines ON baseline_key
+| RENAME baseline.first_seen AS host_first_seen
+// Hosts with less than 30 days of baseline are skipped: everything is new on them.
+| WHERE host_first_seen IS NOT NULL AND host_first_seen < NOW() - 30 DAYS
+| EVAL
+    is_new_identity = CASE(proc_first_seen IS NULL, 1, 0),
+    is_new_hash_only = CASE(proc_first_seen IS NOT NULL AND hash_first_seen IS NULL
+        AND process.hash.sha256 IS NOT NULL, 1, 0),
+    new_identity = CASE(proc_first_seen IS NULL, CONCAT(TO_LOWER(process.name), " [", signer, "]"), NULL),
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3, 1
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3,
+        1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor),
-    is_high_or_critical = CASE(
-        signal.rule.severity IN ("high", "critical")
-            AND kibana.alert.rule.building_block_type IS NULL, 1, 0
-    )
-| LOOKUP JOIN lookup-process-baselines ON host.name, process.hash.sha256
-| WHERE first_seen IS NULL
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    status_factor = CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    alert_risk = severity_weight * bbr_factor * status_factor
+| WHERE is_new_identity == 1 OR is_new_hash_only == 1
 | STATS
-    Esql.novel_processes = COUNT_DISTINCT(process.hash.sha256),
+    Esql.new_identities = VALUES(new_identity),
+    Esql.new_identity_count = COUNT_DISTINCT(new_identity),
+    Esql.new_hash_only_alerts = SUM(is_new_hash_only),
+    Esql.unsigned_new = MAX(is_unsigned * is_new_identity),
     Esql.alert_count = COUNT(*),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
     Esql.risk_score = SUM(alert_risk),
     Esql.max_severity = MAX(severity_weight),
-    Esql.high_critical_count = SUM(is_high_or_critical),
-    Esql.first_seen = MIN(@timestamp),
-    Esql.last_seen = MAX(@timestamp),
-    Esql.process_names = VALUES(process.name),
     Esql.process_hashes = VALUES(process.hash.sha256),
+    Esql.parent_names = VALUES(process.parent.name),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
     Esql.rule_names = VALUES(kibana.alert.rule.name),
-    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.name),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.user_values = VALUES(user.name)
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.user_values = VALUES(user.name),
+    Esql.alert_ids = VALUES(kibana.alert.uuid),
+    Esql.first_seen = MIN(@timestamp),
+    Esql.last_seen = MAX(@timestamp)
   BY host.name
-| WHERE Esql.novel_processes >= 1
+| RENAME host.name AS entity_name
+| LOOKUP JOIN lookup-critical-assets ON entity_name
+| RENAME entity_name AS host.name
 | EVAL
+    entity_type = "host",
+    entity_value = host.name,
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
+    Esql.asset_criticality = COALESCE(asset.criticality, "standard"),
+    Esql.novelty_score = ROUND(Esql.risk_score
+        // A new hash for a known name and signer is weak evidence; a new identity is not.
+        * CASE(Esql.new_identity_count >= 1, 1.0, 0.5)
+        * CASE(Esql.unsigned_new == 1, 1.5, 1.0)
+        * CASE(asset.criticality == "critical", 1.5, asset.criticality == "high", 1.2, 1.0)),
     Esql.correlation_severity = CASE(
-        Esql.novel_processes >= 1 AND Esql.max_severity >= 15, "critical",
-        Esql.novel_processes >= 1 AND Esql.alert_count >= 3, "high",
-        Esql.novel_processes >= 1 AND Esql.max_severity >= 8, "medium",
-        "medium"
+        Esql.new_identity_count >= 1 AND Esql.max_severity >= 15
+            AND (Esql.unsigned_new == 1 OR asset.criticality IN ("critical", "high")), "critical",
+        Esql.new_identity_count >= 1 AND Esql.max_severity >= 15, "high",
+        Esql.new_identity_count >= 1 AND Esql.alert_count >= 3, "high",
+        Esql.new_identity_count >= 1, "medium",
+        "low"
     ),
     Esql.description = CONCAT(
         "Host ", host.name,
-        " executed ", TO_STRING(Esql.novel_processes), " NEVER-BEFORE-SEEN processes",
-        " | Processes: ", TO_STRING(Esql.process_names),
-        " | ", TO_STRING(Esql.alert_count), " alerts from ",
-        TO_STRING(Esql.unique_rules), " rules",
-        " | Risk: ", TO_STRING(Esql.risk_score)
+        " | New process identities: ", COALESCE(MV_CONCAT(Esql.new_identities, "; "), "none"),
+        " | New hash only: ", TO_STRING(Esql.new_hash_only_alerts), " alerts",
+        " | Unsigned new: ", TO_STRING(Esql.unsigned_new),
+        " | Criticality: ", Esql.asset_criticality,
+        " | Score: ", TO_STRING(Esql.novelty_score)
     )
-| SORT Esql.risk_score DESC
+| SORT Esql.novelty_score DESC
 | LIMIT 50
 ```
 
 ## Strategy
 
-Filters to endpoint-domain alerts with valid process hashes. Each alert's process hash is checked against `lookup-process-baselines` via `LOOKUP JOIN`, matching on host group and process hash. Processes with no baseline entry (`first_seen IS NULL`) are flagged as novel. The rule aggregates novel processes per host, counting distinct new hashes and correlating with alert severity. This enriches existing endpoint alerts with novelty context rather than creating entirely new signals.
+The baseline must come from raw process telemetry, not from alerts. A baseline built from alerts only knows processes that already alerted, so nearly everything looks new. The precompute reads the EDR's process-start events (endpoint telemetry with process ancestry and command lines; for example, in Elastic, the endpoint process event data stream) over 30 or more days and writes one row per host and process identity, one per host and hash, and one per host with its first-seen date.
+
+Novelty is judged on two keys because hash novelty has weakened. Agents rebuild malware until it evades static detection (OBSERVED, vendor-reported, 2026-09, [Anthropic](https://www.anthropic.com/threat-intelligence-report-september-2026)), and ordinary updates change hashes constantly, so "new hash on this host" is common and mostly benign. A new name-plus-signer identity is rarer and more meaningful, and an unsigned new identity on a server more so. Hash-only novelty is kept at half weight and can never exceed low severity on its own.
+
+LOLBins remain invisible here by design: `certutil.exe` signed by the OS vendor is always known. Agentic operators lean on exactly those tools (OBSERVED, vendor telemetry, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)); behavior-chain rules (CORR-2G, CORR-5O) and the Tier 7 tempo family carry that coverage.
+
+**Cost.** The baseline precompute is the expensive part: a daily pivot over 30+ days of process events, grouped by host, lowercased name, and signer (and separately by host and hash). Size it before enabling: rows grow with hosts times distinct processes. Scope it to servers and critical assets first if fleet-wide cost is too high; workstations churn more and benefit less. The detection query itself is cheap (24 hours of endpoint alerts and three single-field joins).
 
 ## Severity Logic
 
 | Condition | Severity |
 |-----------|----------|
-| Novel process + high or critical severity alert | Critical |
-| Novel process + 3+ total alerts | High |
-| Novel process + medium severity alert | Medium |
-| Novel process (low severity) | Medium |
+| New process identity with a high or critical alert, unsigned or on a critical/high asset | Critical |
+| New process identity with a high or critical alert | High |
+| New process identity with 3+ alerts | High |
+| New process identity, other | Medium |
+| New hash only (known name and signer) | Low |
 
 ## Notes
 
 - **Blind Spots:**
-  - **Fileless attacks**: Malware executing entirely in memory without a distinct process hash bypasses this rule.
-  - **LOLBins**: Living-off-the-land binaries (powershell.exe, cmd.exe) have well-known hashes that will appear in every baseline. Novel LOLBin usage is invisible to hash-based novelty.
-  - **Host group granularity**: If `lookup-process-baselines` groups hosts too broadly (e.g., "all workstations"), rare but legitimate software appears in the baseline. Too narrow and everything appears novel.
+  - **LOLBins and signed tools.** Known identities never look new (see Strategy).
+  - **Fileless execution.** No process identity to compare.
+  - **Young hosts.** Hosts with under 30 days of baseline are skipped; CORR-6A's entity age gate applies the same logic to alerts.
+  - **Signature spoofing and stolen certificates.** A trusted signer on a malicious binary looks known if that signer is common on the host.
 
 - **False Positives:**
-  - **Software deployments**: New software pushed via SCCM, Intune, or GPO triggers novel process hashes across many hosts simultaneously. Mitigation: suppress during known deployment windows or correlate with SCCM deployment logs.
-  - **System updates**: OS patches introduce new system binaries. Mitigation: refresh baselines after patch cycles.
-  - **New tools being adopted**: IT-approved tools not yet in baseline. Mitigation: pre-populate baselines during tool approval process.
+  - **Software deployment and updates.** New versions under a known signer are hash-only (low); new products are new identities. Mitigation: refresh the baseline right after deployment waves; pre-seed approved tools.
+  - **Developer hosts and coding agents.** Builds produce unsigned binaries daily and coding agents launch new tooling. Mitigation: scope developer host groups to medium maximum, or exclude build output paths in the base rules; do not exempt the host.
+  - **Admin tools brought to a server for incident work.** Mitigation: exception tied to the change or incident ticket, time-bounded.
 
 - **Tuning:**
-  1. Refresh `lookup-process-baselines` weekly from endpoint telemetry (not just alerts)
-  2. Use host group (role/department) rather than individual host for baseline matching to reduce noise from legitimate software diversity
-  3. Exclude known LOLBin hashes from novelty checks (they are always "known")
-  4. Add deployment window suppression for scheduled software rollouts
-  5. Consider a minimum `alert_risk` threshold to filter low-severity novel process alerts
+  1. **Baseline age gate** (default: 30 days).
+  2. **Host vs host group** -- replace `host.name` in the keys with a host-group field if your inventory has one; group baselines reduce noise but hide single-host oddities.
+  3. **Hash-only branch** -- drop it entirely if it adds no value after a month; record the decision.
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Lookup Index**: `lookup-process-baselines` (fields: `host.name`, `process.hash.sha256`, `first_seen`, `frequency`)
-  - **NOTE**: The lookup index schema MUST include `process.hash.sha256` as a key field (not `process.name`) to match the LOOKUP JOIN in this query. Ensure the lookup index mapping defines `process.hash.sha256` as a keyword field.
-- **Required fields**: `host.name`, `process.hash.sha256`, `process.name`, `event.dataset`, `signal.rule.severity`, `kibana.alert.rule.building_block_type`, `kibana.alert.workflow_status`, `@timestamp`, `kibana.alert.rule.name`, `user.name`
-- **Minimum volume**: Process baselines populated from 30+ days of endpoint telemetry per host group
+- **Index**: `.alerts-security.alerts-*` (detection); the EDR's process-start events (baseline)
+- **Required fields**: `host.name`, `process.name`, `process.hash.sha256`, `process.code_signature.subject_name`, `process.code_signature.trusted`, `process.parent.name`, `user.name`, `event.dataset`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.uuid`, `@timestamp`
+- **Platform**: Elastic 9.x (LOOKUP JOIN GA in 8.19/9.1)
+- **Minimum volume**: 30+ days of raw process telemetry per host in the baseline
 
 ## Dependencies
 
-- **Required**: `lookup-process-baselines` -- must contain host-to-process-hash mappings with first-seen dates
-- **Optional**: `lookup-critical-assets` for severity escalation on critical servers (domain controllers, database servers)
+- **Required**: `lookup-domain-map`, `lookup-critical-assets` (schemas in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
+- **Required**: `lookup-process-baselines` (index mode `lookup`) with `baseline_key` (keyword) and `baseline.first_seen` (date), three key shapes: `proc|<host>|<lowercase name>|<signer or unsigned>`, `hash|<host>|<sha256>`, `host|<host>`. Populated daily by plain pivot transforms over raw process events, with an ingest pipeline on the destination that lowercases the name and builds `baseline_key`. This replaces the old two-field (`host.name`, `process.hash.sha256`) schema; update the catalog.
 
 ## Validation
 
-1. Identify a host group (e.g., "finance workstations") and verify the process baseline is populated
-2. Execute a benign custom binary (unique hash) on a host in that group that triggers an endpoint alert
-3. Verify CORR-6E surfaces the host with `Esql.novel_processes >= 1` and the custom binary in `Esql.process_names`
-4. Execute a common system binary that IS in the baseline and confirm it does NOT trigger CORR-6E
+1. On server `SRV-APP-02` (baseline older than 30 days), run an unsigned test binary that triggers a high-severity endpoint test rule. Expect severity critical with the binary listed in `Esql.new_identities`.
+2. Recompile the same binary (new hash) after it enters the baseline and trigger the rule again. Expect a hash-only row at low severity.
+3. Run a baseline-known signed system binary that triggers a test rule. Expect no row.
 
 ## Elastic Comparison
 
-Elastic ships "Unusual Process Execution" ML rules that flag anomalous process activity. CORR-6E differs by using deterministic hash-based baseline comparison rather than ML scoring, operating on alert data rather than raw process events, and providing explainable output (exact process names and hashes rather than anomaly scores). Both approaches complement each other.
+Elastic ML jobs flag unusual processes from raw events statistically, and `new_terms` rules can flag a first-seen process value per host over a history window. CORR-6E adds the signer-aware identity key, hash down-weighting, host age gate, and criticality weighting on top of alerts, deterministically.
+
+## Changelog
+
+Changelog: 2026-12-30 -- Baseline sourced explicitly from raw process telemetry, with cost guidance; novelty keyed on name plus signer as well as hash, with hash-only novelty capped at low; single-index multi-key baseline replaces the two-field join; host age gate and criticality weighting added; closed alerts counted with `Esql.ai_closed_count`; vendor dataset list replaced by the generic domain lookup; `kibana.alert.severity` replaces `signal.rule.severity`; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions: correlation output excluded by the `Rule Type: Correlation` tag, triage-agent closures identified by the `ai-triage` workflow tag, one identity alias lookup (`lookup-identity-alias`), pipe-delimited ID tokens, standard metadata lines.

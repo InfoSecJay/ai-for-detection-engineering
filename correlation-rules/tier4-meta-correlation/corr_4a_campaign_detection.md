@@ -1,115 +1,128 @@
-# Campaign Detection
+# Campaign Detection (Shared Indicator Across Entities and Tenants)
 
 ---
 
 ## Metadata
 
 - **Rule ID:** `CORR-4A`
-- **Tier:** 4 — Meta-Correlation
+- **Tier:** 4 -- Meta-Correlation (family F6 Campaign; DEBMM Tier 3 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect campaigns where the same indicator of compromise (file hash, IP address, domain name, or URL) appears in alerts involving three or more distinct entities within 24 hours. An IOC touching one entity is an incident. The same IOC touching three or more distinct users or hosts is a campaign -- either active lateral movement, a supply chain compromise, or a commodity malware wave. This rule surfaces the shared IOC as the campaign pivot point.
-- **Join Key(s):** `process.hash.sha256`, `destination.ip`, `dns.question.name`, `url.domain`
+- **Description:** Detect campaigns where the same indicator -- file hash, destination IP, external source IP, DNS name, or URL domain -- appears in alerts involving three or more distinct entities, or in two or more cloud accounts or tenants, within 24 hours. An indicator touching one entity is an incident. The same indicator touching many users, hosts, or accounts is a campaign: lateral movement, a supply chain compromise, a commodity wave, or one operator server working several identities at once. The shared indicator is the campaign pivot.
+- **Join Key(s):** `shared_ioc` (typed: `sha256:`, `dst:`, `src:`, `dns:`, `url:`), with `cloud.account.id` / `organization.id` as the tenant dimension
 - **Lookback:** 24 hours
 - **Schedule:** Every 30 minutes
 - **Priority:** P1
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F6`
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Maturity:** DEBMM Tier 3 (advanced TTP coverage). The rule is deterministic; the AI layer is downstream (campaign narrative in [UC-12](../../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md)), capped at A2.
+- **Alert suppression:** per `shared_ioc` for 6 hours (Elastic rule-level alert suppression), so a 30-minute schedule over a 24-hour window does not re-fire the same campaign 48 times.
+- **Latency SLO:** event to correlation alert under 30 minutes (accumulation family).
+- **Absorbed:** CORR-1D (destination IP across hosts), CORR-1E (process hash across hosts), CORR-4F (cross-tenant indicator). Those rule files are deleted; their IDs are never reused.
 
 ## Query
 
+> Unvalidated design for the 2027 rebuild -- parse and test against your own alert index before production. Thresholds are hypotheses.
+
 ```esql
-FROM .internal.alerts-security.alerts-default
+FROM .alerts-security.alerts-*
 | WHERE @timestamp > NOW() - 24 HOURS
-    AND kibana.alert.workflow_status == "open"
+// Closed alerts are NOT filtered out. A triage agent closing an alert must not hide it from correlation.
+// Drop this catalog's own correlation output so it is not re-counted.
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+// Generic domain map: one row per event.dataset value. No vendor names in rule logic.
+| LOOKUP JOIN lookup-domain-map ON event.dataset
 | EVAL
-    shared_ioc = COALESCE(process.hash.sha256, destination.ip, dns.question.name, url.domain),
-    entity_type = CASE(
-        user.name IS NOT NULL, "user",
-        host.name IS NOT NULL, "host",
-        "unknown"
-    ),
-    entity_value = CASE(
-        user.name IS NOT NULL, user.name,
-        host.name IS NOT NULL, host.name,
-        "unknown"
-    ),
-    domain_category = CASE(
-        event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-            OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*"
-            OR event.dataset LIKE "microsoft-defender*" OR event.dataset LIKE "crowdstrike*"
-            OR event.dataset LIKE "carbon_black*",
-            "endpoint",
-        event.dataset LIKE "okta*" OR event.dataset LIKE "azure_ad*"
-            OR event.dataset LIKE "entra*" OR event.dataset LIKE "onelogin*"
-            OR event.dataset LIKE "ping*" OR event.dataset LIKE "auth0*",
-            "identity",
-        event.dataset LIKE "aws*" OR event.dataset LIKE "gcp*"
-            OR event.dataset LIKE "azure*" OR event.dataset LIKE "cloud*"
-            OR event.dataset LIKE "o365*",
-            "cloud",
-        event.dataset LIKE "panw*" OR event.dataset LIKE "fortinet*"
-            OR event.dataset LIKE "firewall*" OR event.dataset LIKE "paloalto*"
-            OR event.dataset LIKE "checkpoint*",
-            "network_fw",
-        event.dataset LIKE "extrahop*" OR event.dataset LIKE "zeek*"
-            OR event.dataset LIKE "suricata*" OR event.dataset LIKE "ndr*",
-            "network_ndr",
-        event.dataset LIKE "proxy*" OR event.dataset LIKE "zscaler*"
-            OR event.dataset LIKE "bluecoat*" OR event.dataset LIKE "squid*",
-            "proxy",
-        event.dataset LIKE "dns*",
-            "dns",
-        event.dataset LIKE "email*" OR event.dataset LIKE "proofpoint*"
-            OR event.dataset LIKE "mimecast*",
-            "email",
-        COALESCE(labels.technology, event.module, "unknown")
-    ),
+    domain_category = COALESCE(domain_category, "unmapped"),
+    tenant_id = COALESCE(cloud.account.id, organization.id),
+    entity_type = CASE(user.name IS NOT NULL, "user", host.name IS NOT NULL, "host", "unknown"),
+    entity_value = CASE(user.name IS NOT NULL, user.name, host.name IS NOT NULL, host.name, "unknown"),
+    // Typed indicator candidates. Empty string when absent so CONCAT does not null the whole list.
+    ioc_hash = COALESCE(CONCAT("sha256:", process.hash.sha256), ""),
+    ioc_dst = CASE(
+        destination.ip IS NOT NULL
+            AND NOT CIDR_MATCH(destination.ip, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                               "127.0.0.0/8", "169.254.0.0/16"),
+        CONCAT("dst:", TO_STRING(destination.ip)), ""),
+    ioc_src = CASE(
+        source.ip IS NOT NULL
+            AND NOT CIDR_MATCH(source.ip, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                               "127.0.0.0/8", "169.254.0.0/16"),
+        CONCAT("src:", TO_STRING(source.ip)), ""),
+    ioc_dns = COALESCE(CONCAT("dns:", dns.question.name), ""),
+    ioc_url = COALESCE(CONCAT("url:", url.domain), ""),
+    // One alert can carry several indicators; it joins every indicator group (multivalued BY key).
+    shared_ioc = SPLIT(CONCAT(ioc_hash, ",", ioc_dst, ",", ioc_src, ",", ioc_dns, ",", ioc_url), ","),
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3,
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3,
         1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor)
-| WHERE shared_ioc IS NOT NULL
-    AND entity_value IS NOT NULL AND entity_value != "unknown"
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    status_factor = CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    alert_risk = severity_weight * bbr_factor * status_factor
+| WHERE entity_value != "unknown" OR tenant_id IS NOT NULL
 | STATS
     Esql.entity_count = COUNT_DISTINCT(entity_value),
+    Esql.host_count = COUNT_DISTINCT(host.name),
+    Esql.user_count = COUNT_DISTINCT(user.name),
+    Esql.tenant_count = COUNT_DISTINCT(tenant_id),
+    Esql.tenant_values = VALUES(tenant_id),
     Esql.alert_count = COUNT(*),
-    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.name),
-    Esql.rule_names = VALUES(kibana.alert.rule.name),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
+    Esql.risk_score = SUM(alert_risk),
+    Esql.max_severity_weight = MAX(severity_weight),
     Esql.domain_count = COUNT_DISTINCT(domain_category),
     Esql.domain_values = VALUES(domain_category),
-    Esql.risk_score = SUM(alert_risk),
-    Esql.first_seen = MIN(@timestamp),
-    Esql.last_seen = MAX(@timestamp),
-    Esql.entity_types = VALUES(entity_type),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
+    Esql.rule_names = VALUES(kibana.alert.rule.name),
+    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.rule_id),
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.tactic_ids = VALUES(kibana.alert.rule.threat.tactic.id),
     Esql.entity_values = VALUES(entity_value),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.tactic_count = COUNT_DISTINCT(kibana.alert.rule.threat.tactic.name),
-    Esql.host_values = VALUES(host.name),
-    Esql.user_values = VALUES(user.name)
+    Esql.alert_ids = VALUES(kibana.alert.uuid),
+    Esql.first_seen = MIN(@timestamp),
+    Esql.last_seen = MAX(@timestamp)
   BY shared_ioc
-| WHERE Esql.entity_count >= 3
+| WHERE shared_ioc != ""
+// Post-aggregation context: allowlisted benign indicators, and dated framework fingerprints.
+| LOOKUP JOIN lookup-ioc-context ON shared_ioc
+| WHERE ioc.allowlisted IS NULL OR ioc.allowlisted == false
 | EVAL
+    Esql.ioc_type = SUBSTRING(shared_ioc, 1, LOCATE(shared_ioc, ":") - 1),
+    Esql.intel_active = CASE(ioc.intel_label IS NOT NULL AND ioc.expires > NOW(), 1, 0)
+| WHERE Esql.entity_count >= 3 OR Esql.tenant_count >= 2
+| EVAL
+    entity_type = "ioc",
+    entity_value = shared_ioc,
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
     Esql.campaign_score = ROUND(Esql.risk_score
         * CASE(Esql.entity_count >= 10, 2.0, Esql.entity_count >= 5, 1.5, 1.0)
-        * CASE(Esql.domain_count >= 3, 1.5, Esql.domain_count >= 2, 1.25, 1.0)),
+        * CASE(Esql.tenant_count >= 3, 2.0, Esql.tenant_count >= 2, 1.5, 1.0)
+        * CASE(Esql.domain_count >= 3, 1.5, Esql.domain_count >= 2, 1.25, 1.0)
+        * CASE(Esql.intel_active == 1, 1.5, 1.0)
+        // Hash indicators decay fastest against agents that rebuild payloads; weight them down.
+        * CASE(Esql.ioc_type == "sha256", 0.75, 1.0)),
     Esql.correlation_severity = CASE(
-        Esql.entity_count >= 10, "critical",
-        Esql.entity_count >= 5, "high",
-        Esql.entity_count >= 3, "medium",
-        "low"
+        Esql.entity_count >= 10 OR Esql.tenant_count >= 3, "critical",
+        Esql.entity_count >= 5 OR (Esql.tenant_count >= 2 AND Esql.max_severity_weight >= 15), "high",
+        "medium"
     ),
     Esql.description = CONCAT(
-        "Campaign IOC: ", shared_ioc,
-        " | ", TO_STRING(Esql.entity_count), " entities affected",
-        " | ", TO_STRING(Esql.alert_count), " total alerts",
-        " | ", TO_STRING(Esql.unique_rules), " rules",
-        " | ", TO_STRING(Esql.domain_count), " domains",
-        " | Risk: ", TO_STRING(Esql.campaign_score),
+        "Campaign indicator ", shared_ioc,
+        " | ", TO_STRING(Esql.entity_count), " entities, ",
+        TO_STRING(Esql.tenant_count), " tenants",
+        " | ", TO_STRING(Esql.alert_count), " alerts (", TO_STRING(Esql.ai_closed_count), " closed by triage agent)",
+        " | ", TO_STRING(Esql.unique_rules), " rules, ", TO_STRING(Esql.domain_count), " domains",
+        " | Score: ", TO_STRING(Esql.campaign_score),
         " | Window: ", TO_STRING(Esql.first_seen), " to ", TO_STRING(Esql.last_seen)
     )
 | SORT Esql.campaign_score DESC
@@ -118,59 +131,71 @@ FROM .internal.alerts-security.alerts-default
 
 ## Strategy
 
-Flattens each alert into its most specific IOC using `COALESCE(process.hash.sha256, destination.ip, dns.question.name, url.domain)`, then aggregates by that IOC across all entities. Each entity is represented as a typed composite key (`entity_type` + `entity_value`) using a CASE expression instead of COALESCE, preserving whether the entity is a user or a host. Entity count is computed via `COUNT_DISTINCT(entity_value)` to deduplicate across the entity space. The rule fires when the same IOC spans three or more distinct entities. Risk score is the sum of individual alert risk scores across all entities sharing the IOC. Domain diversity (how many detection domains saw the IOC) provides additional campaign confidence.
+Each alert contributes every indicator it carries, not just the first one. The query builds a comma-delimited list of typed indicators (`sha256:`, `dst:`, `src:`, `dns:`, `url:`), splits it into a multivalued `shared_ioc`, and groups by it; ES|QL places a row in every group of a multivalued key. This removes the old COALESCE-priority blind spot where an alert with both a hash and an IP only clustered by hash.
+
+The rule fires on either of two spreads: three or more distinct entities (the old CORR-4A, CORR-1D, and CORR-1E shapes), or two or more tenants (the old CORR-4F shape). The `src:` type is new and matters for 2027: in the CyberStrikeAI intrusion one operator server used eight identities across four AWS accounts over 16 days, all 78 resulting alerts were medium or low, and only source-IP correlation exposed it (OBSERVED, AI role inferred, 2026-11-13, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)). An external source IP touching three identities, or two accounts, is that pattern.
+
+After aggregation, `lookup-ioc-context` removes allowlisted benign indicators (CDN ranges, update services, deployment hashes) and boosts indicators that match a framework fingerprint or intel label whose expiry date has not passed. Fingerprints carry an expiry date because they vanish with the next tool release; Elastic recommends behavior detections over framework fingerprints for that reason (VENDOR-CLAIM, 2026-11-13, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex)).
+
+Hash indicators are weighted down (x0.75). Agents rebuild malware until it evades static detection, so a hash shared across hosts is rarer and shorter-lived than it was (OBSERVED, vendor-reported, 2026-09, [Anthropic](https://www.anthropic.com/threat-intelligence-report-september-2026)). The hash type stays because a shared hash is still the cheapest accurate campaign signal when it does appear.
+
+Alerts closed by a triage agent or an analyst still count, at half weight, and the output reports `Esql.ai_closed_count`. A campaign whose member alerts were each closed individually as low-value is exactly the case this rule exists for.
 
 ## Severity Logic
 
 | Condition | Severity |
 |-----------|----------|
-| entity_count >= 10 (IOC across 10+ entities) | Critical |
-| entity_count >= 5 (IOC across 5-9 entities) | High |
-| entity_count >= 3 (IOC across 3-4 entities) | Medium |
+| entity_count >= 10 OR tenant_count >= 3 | Critical |
+| entity_count >= 5 OR (tenant_count >= 2 AND any underlying alert high or critical) | High |
+| entity_count >= 3 OR tenant_count >= 2 | Medium |
 
-Campaign score multipliers: entity_count >= 10 = 2.0x, >= 5 = 1.5x base risk. Domain diversity >= 3 = additional 1.5x, >= 2 = 1.25x.
+Campaign score multipliers: entity_count >= 10 = 2.0x, >= 5 = 1.5x; tenant_count >= 3 = 2.0x, >= 2 = 1.5x; domain_count >= 3 = 1.5x, >= 2 = 1.25x; active intel match = 1.5x; hash indicator = 0.75x.
 
 ## Notes
 
 - **Blind Spots:**
-  - **Polymorphic malware**: Malware that generates a unique hash per target will not share a `process.hash.sha256` across entities. Each infection appears as an isolated incident.
-  - **IP rotation per victim**: Attackers using different C2 infrastructure (IP, domain) per compromised entity will not produce a shared IOC.
-  - **Legitimate shared services**: CDN IPs, popular SaaS domains, and shared infrastructure create false IOC overlap. Well-known benign IOCs must be excluded.
-  - **COALESCE priority**: The IOC selection uses COALESCE priority order (hash > IP > domain > URL). An alert with both a hash and a destination IP will only be grouped by hash. If different alerts for the same campaign populate different IOC fields, they will not cluster.
+  - **Per-victim infrastructure and polymorphism.** An operator that rotates IPs or rebuilds payloads per target produces no shared indicator. Behavior-chain rules (CORR-2A, CORR-2G) and the Tier 7 agentic tempo family in the [catalog](../correlation-rule-catalog.md) cover that case; this rule does not.
+  - **Long gaps.** The CyberStrikeAI operator returned after a 14-day gap, outside a 24-hour window (OBSERVED, 2026-11-13, Elastic, above). Run a weekly-schedule variant of this query with a 30-day lookback and `Esql.entity_count >= 2` on `src:` indicators only, and budget its scan cost; or rely on the long-horizon parent clusters in [cross-rule-deduplication.md](../cross-rule-deduplication.md).
+  - **Tenant ID not populated.** Alerts with neither `cloud.account.id` nor `organization.id` contribute to the entity spread but not the tenant spread.
+  - **IP blocking is not containment.** A shared source IP identifies the operator; it does not revoke the stolen credentials it is using (Elastic, above). Pair any IP-based response with session and key revocation.
 
 - **False Positives:**
-  - **Common legitimate software hashes**: Widely deployed binaries (e.g., Chrome updater, Zoom installer) trigger alerts on multiple hosts with the same hash. Mitigation: maintain an allow-list of known-good hashes or exclude LOLBin hashes.
-  - **Shared DNS names**: Common domains like `microsoft.com`, `google.com`, `amazonaws.com` appear across many entities. Mitigation: exclude well-known benign domains via a lookup or WHERE clause.
-  - **CDN and cloud provider IPs**: Destination IPs belonging to major CDN providers (Cloudflare, Akamai, Fastly) will cluster many entities. Mitigation: exclude known CDN CIDR ranges.
-  - **Software deployment waves**: SCCM/Intune deployments push the same binary to many hosts simultaneously. Mitigation: cross-reference with change management windows.
+  - **Common software hashes and deployment waves.** Widely deployed binaries and management-tool pushes put one hash on many hosts. Mitigation: allowlist deployment hashes in `lookup-ioc-context` from the software inventory, not by hand.
+  - **CDN, SaaS, and cloud-provider IPs and domains.** Mitigation: allowlist provider ranges and registered domains in `lookup-ioc-context`; refresh from provider-published range lists.
+  - **Shared security tooling across tenants.** Scanners and collectors reach the same destinations from every account. Mitigation: allowlist by indicator, scoped to the tooling, not by tenant.
+  - **Corporate egress and NAT.** Many users behind one egress IP produce a `src:` indicator spanning many entities. Mitigation: the private-range filter handles internal NAT; allowlist your own public egress IPs.
 
 - **Tuning:**
-  1. **entity_count threshold** (default: 3) -- raise to 5 in large environments (10,000+ endpoints) to reduce noise from commodity software.
-  2. **shared_ioc exclusion list** -- maintain a lookup of known-benign hashes, IPs, and domains. The most impactful tuning lever for this rule.
-  3. **Lookback window** (default: 24h) -- reduce to 8h if campaign detection speed matters more than catch-all coverage.
-  4. **COALESCE field order** -- adjust priority based on your telemetry. If your environment has strong DNS visibility but weak hash visibility, consider reordering.
-  5. **Campaign score multipliers** -- adjust the entity_count and domain_count multipliers based on your environment size.
+  1. **entity_count threshold** (default: 3) -- raise to 5 in large environments.
+  2. **tenant_count threshold** (default: 2) -- raise to 3 where 10+ accounts share infrastructure.
+  3. **lookup-ioc-context** -- the most important tuning lever. Every allowlist row needs an owner and a review date.
+  4. **Indicator types** -- drop a type (for example `url:`) from the CONCAT if your telemetry populates it poorly; that is cheaper than allowlisting its noise.
+  5. **Hash weight** -- if your shared-hash true-positive rate stays high after tuning, raise the 0.75 back to 1.0 and document why.
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Required fields**: `process.hash.sha256`, `destination.ip`, `dns.question.name`, `url.domain`, `user.name`, `host.name`, `event.dataset`, `signal.rule.severity`, `kibana.alert.workflow_status`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.name`, `kibana.alert.rule.threat.tactic.name`, `@timestamp`
-- **Minimum volume**: 3+ entities with alerts sharing the same IOC value in 24h
+- **Index**: `.alerts-security.alerts-*`
+- **Required fields**: `process.hash.sha256`, `destination.ip`, `source.ip`, `dns.question.name`, `url.domain`, `cloud.account.id`, `organization.id`, `user.name`, `host.name`, `event.dataset`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.rule.threat.tactic.id`, `kibana.alert.uuid`, `@timestamp`
+- **Platform**: Elastic 9.x (LOOKUP JOIN is GA in 8.19/9.1). Triage-agent closures are identified by the `ai-triage` workflow tag, which the agent's closure workflow must write (catalog Conventions).
+- **Minimum volume**: 3+ entities, or 2+ tenants, with alerts sharing the same indicator in 24 hours
 
 ## Dependencies
 
-- **Required**: None.
-- **Recommended**: IOC allow-list (benign hashes, CDN IPs, common domains) as a lookup index or inline exclusion.
-- **Upstream**: Benefits from Tiers 1-3 populating domain categories and risk scores on alerts.
+- **Required**: `lookup-domain-map` (`event.dataset` -> `domain_category`). Correlation output is excluded by the `Rule Type: Correlation` rule tag; triage-agent closures carry the `ai-triage` workflow tag written by the agent's closure workflow (agent registry in [Prerequisite 06](../../prerequisites/06-agent-infrastructure.md)). Schemas and conventions live in the [catalog](../correlation-rule-catalog.md).
+- **Required**: `lookup-ioc-context` keyed on the typed `shared_ioc` string, with `ioc.allowlisted` (boolean), `ioc.intel_label` (keyword), `ioc.expires` (date), owner, and review date.
+- **Upstream**: none. Downstream: [UC-12](../../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) narrates the campaign from `Esql.alert_ids`.
 
 ## Validation
 
-1. Deploy the same custom malware hash (or benign test binary flagged by a test rule) to 5 different hosts operated by different users.
-2. Ensure each deployment triggers at least one alert with `process.hash.sha256` populated.
-3. Within 24 hours, CORR-4A should produce a campaign cluster with `Esql.entity_count >= 5` and the shared hash as the `shared_ioc`.
-4. Validate that `Esql.entity_values` lists all 5 distinct entities.
-5. Verify that severity resolves to "high" (5 entities).
+1. Flag a benign test binary with a test rule and run it on 5 hosts operated by different users. Expect one `sha256:` group with `Esql.entity_count >= 5`, severity high.
+2. From one external test IP, generate low-severity identity or cloud alerts for 3 different test identities across 2 test cloud accounts. Expect one `src:` group with `Esql.entity_count >= 3` and `Esql.tenant_count >= 2`, severity high or critical.
+3. Close two of the alerts from step 2 by the triage agent (workflow tag `ai-triage`). Expect the group to still fire, with `Esql.ai_closed_count == 2`.
+4. Add the test hash to `lookup-ioc-context` with `ioc.allowlisted: true`. Expect the step 1 group to disappear.
 
 ## Elastic Comparison
 
-Elastic does not ship a campaign detection rule. The closest feature is the Risk Score engine, which accumulates risk per entity but does not pivot on shared IOCs across entities. Elastic's "Threat Intel Indicator Match" rules match single alerts against TI feeds but do not aggregate IOC-entity relationships across the environment. CORR-4A provides environment-wide IOC campaign clustering that Elastic does not offer natively.
+Elastic ships indicator-match rules that compare single events or alerts against threat intel, entity risk scoring that accumulates risk per entity, and Attack Discovery, which groups alerts with an LLM. None of these pivots deterministically on one indicator shared across many entities or tenants with an auditable score. CORR-4A provides that pivot, and its `Esql.alert_ids` output gives Attack Discovery or UC-12 a deterministic cluster to compare against when measuring false merges.
+
+## Changelog
+
+Changelog: 2026-12-30 -- Absorbed CORR-1D, CORR-1E, CORR-4F. Multivalued typed indicators replace COALESCE priority; added external source IP and tenant dimensions; dated intel context; hash down-weighting; closed alerts counted with `Esql.ai_closed_count`; `kibana.alert.severity` replaces `signal.rule.severity`; generic domain lookup replaces the vendor CASE block; technique and tactic IDs replace display names; output contract fields (`Esql.rule_ids`, `Esql.technique_ids`, `Esql.alert_ids`). Harmonized to the [catalog](../correlation-rule-catalog.md) conventions: correlation output excluded by the `Rule Type: Correlation` tag, triage-agent closures identified by the `ai-triage` workflow tag, one identity alias lookup (`lookup-identity-alias`), pipe-delimited ID tokens, standard metadata lines.

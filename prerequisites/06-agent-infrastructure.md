@@ -139,6 +139,8 @@ Minimum record per agent step:
 
 Field names above are illustrative; keep your internal schema stable and map it to ECS in the SIEM.
 
+When the actuator closes an alert on the triage agent's verdict, it also writes the `ai-triage` workflow tag on that alert. The correlation catalog counts agent-closed alerts by that tag (`Esql.ai_closed_count`), so an alert the agent closed still feeds correlation and can be audited later; see the [catalog conventions](../correlation-rules/correlation-rule-catalog.md#conventions).
+
 **Immutable means the agent cannot edit it.** Write the audit stream with a separate append-only credential that the agent runtime holds and the agent's tools do not expose; store it where the agent's own identity has no delete or update privilege; keep retention long enough to cover your longest investigation and audit cycle. Deleting or altering audit records requires human approval (CISA, above).
 
 **For example, in Elastic**, ship the audit records to a dedicated data stream, grant the agent runtime `create_doc` only on it, and review gated actions that lack an approver:

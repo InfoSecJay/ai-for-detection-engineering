@@ -5,132 +5,120 @@
 ## Metadata
 
 - **Rule ID:** `CORR-2B`
-- **Tier:** 2 — Kill Chain and Behavioral Correlation
+- **Tier:** 2 -- Kill Chain and Behavioral Correlation (family F2 Identity and NHI; DEBMM Tier 2 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect users who generate alerts in both the identity domain (IdP/SSO — Okta, Entra ID, etc.) AND the endpoint domain (EDR/Sysmon/Windows events) within a 4-hour window, where the identity alert precedes the endpoint alert. This pattern indicates a compromised credential being used to authenticate, followed by malicious activity on the endpoint — the canonical credential-theft-to-compromise chain.
-- **Join Key(s):** `user.name` (cross-domain)
+- **Description:** Detect a principal whose identity-stage alert (IdP, SSO, or remote-access gateway: anomalous sign-in, MFA fatigue, token or session replay, VPN anomaly) is followed within 4 hours by endpoint alerts or by network lateral-movement alerts for the same canonical principal. "Attackers log in": this is the stolen-credential-to-action chain.
+- **Join Key(s):** `principal` = `COALESCE(canonical_user_id, user.name)` via the UC-33 alias table
 - **Lookback:** 4 hours
-- **Schedule:** Every 15 minutes
+- **Schedule:** Every 10 minutes
+- **Latency SLO:** event to correlation alert under 10 minutes
 - **Priority:** P1
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F2`
+- **Alert suppression:** on `entity_value` for 4 hours (verify ES|QL rule suppression support in your stack version)
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Absorbed:** `CORR-5H` (VPN Anomaly Chain). A VPN anomaly followed by internal network lateral movement is the same identity-to-action chain with a remote-access stage and a network follow-on, now a second firing path in this rule.
+- **Changelog: 2026-12-30** -- 2027 rebuild: identity stage defined by domain (`identity`, `remote_access`) and technique IDs (T1078, T1133, T1110, T1621, T1556, T1550, T1539, T1528) instead of rule-name LIKEs; canonical principal via identity resolution; name-pattern service-account exclusion removed; CORR-5H absorbed; reads closed alerts at half weight; excludes correlation output; schedule tightened to 10 minutes; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions (unmapped domain fallback, status and latency SLO lines).
 
 ## Query
 
 ```esql
-FROM .internal.alerts-security.alerts-default
+FROM .alerts-security.alerts-*
 | WHERE @timestamp > NOW() - 4 HOURS
-    AND kibana.alert.workflow_status == "open"
     AND user.name IS NOT NULL
-    AND NOT user.name IN ("SYSTEM", "Administrator", "LOCAL SERVICE", "NETWORK SERVICE",
-        "DWM-1", "DWM-2", "DWM-3", "UMFD-0", "UMFD-1", "UMFD-2",
-        "DefaultAccount", "Guest", "WDAGUtilityAccount")
-    AND NOT (
-        user.name LIKE "svc-*" OR user.name LIKE "svc_*"
-        OR user.name LIKE "app-*" OR user.name LIKE "sa-*"
-        OR user.name LIKE "*$" OR user.name LIKE "MSOL_*"
-        OR user.name LIKE "HealthMail*" OR user.name LIKE "SM_*"
-    )
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
+       tactics = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.tactic.id, "|"), ""), "|"),
+       techniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.id, "|"), ""), "|"),
+       identity_alias = user.name
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| LOOKUP JOIN lookup-identity-alias ON identity_alias
+| EVAL principal = COALESCE(canonical_user_id, identity_alias)
+| LOOKUP JOIN lookup-domain-map ON event.dataset
 | EVAL
-    domain_category = CASE(
-        event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-            OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*"
-            OR event.dataset LIKE "microsoft-defender*" OR event.dataset LIKE "crowdstrike*"
-            OR event.dataset LIKE "carbon_black*",
-            "endpoint",
-        event.dataset LIKE "okta*" OR event.dataset LIKE "azure_ad*"
-            OR event.dataset LIKE "entra*" OR event.dataset LIKE "onelogin*"
-            OR event.dataset LIKE "ping*" OR event.dataset LIKE "auth0*",
-            "identity",
-        event.dataset LIKE "aws*" OR event.dataset LIKE "gcp*"
-            OR event.dataset LIKE "azure*" OR event.dataset LIKE "o365*",
-            "cloud",
-        event.dataset LIKE "panw*" OR event.dataset LIKE "fortinet*"
-            OR event.dataset LIKE "firewall*", "network_fw",
-        event.dataset LIKE "extrahop*" OR event.dataset LIKE "zeek*"
-            OR event.dataset LIKE "suricata*", "network_ndr",
-        event.dataset LIKE "proxy*" OR event.dataset LIKE "zscaler*", "proxy",
-        event.dataset LIKE "dns*", "dns",
-        event.dataset LIKE "email*" OR event.dataset LIKE "proofpoint*"
-            OR event.dataset LIKE "mimecast*", "email",
-        COALESCE(labels.technology, event.module, "unknown")
-    ),
+    domain_category = COALESCE(domain_category, "unmapped"),
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3, 1
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3, 1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor),
-    is_identity = CASE(domain_category == "identity", 1, 0),
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    alert_risk = severity_weight * bbr_factor * CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    // Identity stage: identity or remote-access domain, or a credential-use technique anywhere
+    is_identity = CASE(
+        domain_category IN ("identity", "remote_access")
+        OR techniques LIKE "*|T1078|*" OR techniques LIKE "*|T1133|*" OR techniques LIKE "*|T1110|*"
+        OR techniques LIKE "*|T1621|*" OR techniques LIKE "*|T1556|*" OR techniques LIKE "*|T1550|*"
+        OR techniques LIKE "*|T1539|*" OR techniques LIKE "*|T1528|*", 1, 0),
+    is_remote_access = CASE(domain_category == "remote_access" OR techniques LIKE "*|T1133|*", 1, 0),
     is_endpoint = CASE(domain_category == "endpoint", 1, 0),
-    identity_ts = CASE(domain_category == "identity", @timestamp, NULL),
-    endpoint_ts = CASE(domain_category == "endpoint", @timestamp, NULL),
-    is_identity_high_plus = CASE(
-        domain_category == "identity" AND signal.rule.severity IN ("critical", "high"), 1, 0
-    ),
-    is_endpoint_high_plus = CASE(
-        domain_category == "endpoint" AND signal.rule.severity IN ("critical", "high"), 1, 0
-    )
+    // CORR-5H follow-on: network-domain alert tagged Lateral Movement (TA0008)
+    is_net_lateral = CASE(domain_category IN ("network_fw", "network_ndr")
+        AND tactics LIKE "*|TA0008|*", 1, 0),
+    identity_ts = CASE(is_identity == 1, @timestamp, NULL),
+    action_ts = CASE(is_endpoint == 1 OR is_net_lateral == 1, @timestamp, NULL),
+    identity_high = CASE(is_identity == 1 AND kibana.alert.severity IN ("critical", "high"), 1, 0),
+    action_high = CASE((is_endpoint == 1 OR is_net_lateral == 1)
+        AND kibana.alert.severity IN ("critical", "high"), 1, 0)
 | STATS
     Esql.alert_count = COUNT(*),
     Esql.first_seen = MIN(@timestamp),
     Esql.last_seen = MAX(@timestamp),
     Esql.total_risk_score = SUM(alert_risk),
-    Esql.identity_alert_count = SUM(is_identity),
-    Esql.endpoint_alert_count = SUM(is_endpoint),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
+    Esql.identity_count = SUM(is_identity),
+    Esql.remote_access_count = SUM(is_remote_access),
+    Esql.endpoint_count = SUM(is_endpoint),
+    Esql.net_lateral_count = SUM(is_net_lateral),
     Esql.earliest_identity = MIN(identity_ts),
-    Esql.earliest_endpoint = MIN(endpoint_ts),
-    Esql.identity_high_plus = MAX(is_identity_high_plus),
-    Esql.endpoint_high_plus = MAX(is_endpoint_high_plus),
-    Esql.tactic_count = COUNT_DISTINCT(kibana.alert.rule.threat.tactic.name),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.name),
+    Esql.latest_action = MAX(action_ts),
+    Esql.identity_high = MAX(identity_high),
+    Esql.action_high = MAX(action_high),
+    Esql.source_countries = COUNT_DISTINCT(source.geo.country_iso_code),
+    Esql.tactic_ids = VALUES(kibana.alert.rule.threat.tactic.id),
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.rule_id),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
     Esql.rule_names = VALUES(kibana.alert.rule.name),
-    Esql.domain_count = COUNT_DISTINCT(domain_category),
-    Esql.domain_values = VALUES(domain_category),
+    Esql.identity_class = VALUES(identity_class),
+    Esql.aliases = VALUES(identity_alias),
     Esql.host_values = VALUES(host.name),
-    Esql.host_count = COUNT_DISTINCT(host.name),
-    Esql.ip_values = VALUES(related.ip)
-  BY user.name
-// --- Optional: LOOKUP JOIN for asset criticality enrichment ---
-// If lookup-critical-assets is available, enrich risk with criticality weighting.
-// If not available, remove this block — the rule still functions without enrichment.
-| RENAME user.name AS entity_name
-| LOOKUP JOIN lookup-critical-assets ON entity_name
-| RENAME entity_name AS user.name
+    Esql.source_ips = VALUES(source.ip),
+    Esql.alert_ids = VALUES(kibana.alert.uuid)
+  BY principal
+| WHERE Esql.identity_count >= 1
+    AND (Esql.endpoint_count >= 1 OR Esql.net_lateral_count >= 1)
+    // At least one action alert after the first identity alert
+    AND Esql.latest_action >= Esql.earliest_identity
 | EVAL
-    criticality_multiplier = CASE(
-        asset.criticality == "critical", 1.5,
-        asset.criticality == "high", 1.2,
-        1.0
-    ),
-    Esql.total_risk_score = ROUND(Esql.total_risk_score * criticality_multiplier),
-    Esql.asset_criticality = COALESCE(asset.criticality, "standard")
-// --- End optional LOOKUP JOIN block ---
-| WHERE Esql.identity_alert_count >= 1
-    AND Esql.endpoint_alert_count >= 1
-    AND Esql.earliest_identity <= Esql.earliest_endpoint
-| EVAL
+    entity_type = "user",
+    entity_value = principal,
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
     Esql.risk_score = ROUND(Esql.total_risk_score * 1.5),
-    Esql.escalation_gap_minutes = ROUND(DATE_DIFF("minutes", Esql.earliest_identity, Esql.earliest_endpoint)),
+    Esql.gap_minutes = DATE_DIFF("minute", Esql.earliest_identity, Esql.latest_action),
+    Esql.chain = CASE(
+        Esql.remote_access_count >= 1 AND Esql.net_lateral_count >= 1, "remote_access_to_lateral",
+        Esql.endpoint_count >= 1, "identity_to_endpoint",
+        "identity_to_network_lateral"
+    ),
     Esql.correlation_severity = CASE(
-        Esql.identity_high_plus == 1 AND Esql.endpoint_high_plus == 1, "critical",
-        Esql.identity_high_plus == 1, "high",
-        Esql.endpoint_high_plus == 1, "high",
+        Esql.identity_high == 1 AND Esql.action_high == 1, "critical",
+        Esql.remote_access_count >= 1 AND Esql.net_lateral_count >= 1, "critical",
+        Esql.identity_high == 1 OR Esql.action_high == 1, "high",
         "medium"
     ),
     Esql.description = CONCAT(
-        "User ", user.name,
-        " | Identity-to-Endpoint Escalation",
-        " | Risk Score: ", TO_STRING(Esql.risk_score),
-        " | Identity alerts: ", TO_STRING(Esql.identity_alert_count),
-        " | Endpoint alerts: ", TO_STRING(Esql.endpoint_alert_count),
-        " | Escalation gap: ", TO_STRING(Esql.escalation_gap_minutes), " min",
-        " | ", TO_STRING(Esql.host_count), " hosts",
-        " | ", TO_STRING(Esql.unique_rules), " rules",
-        " | Window: ", TO_STRING(Esql.first_seen), " to ", TO_STRING(Esql.last_seen)
+        "Principal ", principal, " | ", Esql.chain,
+        " | Risk: ", TO_STRING(Esql.risk_score),
+        " | Identity alerts: ", TO_STRING(Esql.identity_count),
+        " | Endpoint: ", TO_STRING(Esql.endpoint_count),
+        " | Network lateral: ", TO_STRING(Esql.net_lateral_count),
+        " | ", TO_STRING(Esql.ai_closed_count), " closed by triage agent"
     )
 | SORT Esql.risk_score DESC
 | LIMIT 50
@@ -138,67 +126,57 @@ FROM .internal.alerts-security.alerts-default
 
 ## Strategy
 
-All alerts for a user are domain-categorized. STATS computes per-domain alert counts and earliest timestamps for each user. The rule filters for users who have at least one identity-domain alert AND at least one endpoint-domain alert, AND where the identity alert timestamp precedes the endpoint alert timestamp. A 1.5x cross-domain bonus is applied to the risk score because identity-to-endpoint escalation crosses fundamentally different detection surfaces. An optional LOOKUP JOIN against `lookup-critical-assets` applies a criticality multiplier to amplify risk for high-value assets. Remove this block if the lookup is unavailable.
+Alerts are resolved to a canonical principal, so the IdP's `jsmith@corp.example` and the endpoint's `CORP\jsmith` are one person (the 2026 rule's main blind spot). The identity stage is defined by domain and by credential-use technique IDs; the action stage is any endpoint alert or a network alert tagged Lateral Movement. The rule fires when an action alert exists at or after the first identity alert. Ordering compares the first identity alert with the latest action alert, so an attacker already on the endpoint before the identity anomaly is still caught if they act again afterward.
+
+The window is short on purpose. Elastic's quarterly threat report saw infostealer-to-login in about 8 minutes in some cases and AiTM and legacy-auth gaps defeating MFA (OBSERVED, vendor quarterly report, 2026-11-04, [Elastic](https://www.elastic.co/security-labs/reports/threats-etc-report-november-2026-trouble-with-trust)). Token replay and session theft (T1550, T1539) are part of the identity stage because brute force (CORR-5B) is now the smaller path.
+
+Non-human identities are no longer excluded by name. A stolen workload key used from a new location and then on a host is the same chain; `Esql.identity_class` tells the analyst which kind of principal it is.
+
+### 2027 conventions applied
+
+Closed alerts count at half weight with `Esql.ai_closed_count`; `Rule Type: Correlation` alerts excluded; technique and tactic IDs as exact tokens, no `rule.name LIKE` (the six VPN-name patterns of CORR-5H are gone); `lookup-domain-map` with a `remote_access` category for VPN and gateway datasets; output contract fields.
 
 ## Severity Logic
 
-```
-CASE(
-    Esql.identity_high_plus == 1 AND Esql.endpoint_high_plus == 1, "critical",
-    Esql.identity_high_plus == 1, "high",
-    Esql.endpoint_high_plus == 1, "high",
-    "medium"
-)
-```
-
 | Condition | Severity |
 |-----------|----------|
-| Both identity AND endpoint alerts are high or critical severity | Critical |
-| Identity alert is high+ severity, endpoint any severity | High |
-| Endpoint alert is high+ severity, identity any severity | High |
-| Both domains present, neither high+ | Medium |
+| Identity high+ and action high+, OR remote-access anomaly followed by network lateral movement | Critical |
+| Either side high+ | High |
+| Both stages present, neither high+ | Medium |
 
 ## Notes
 
 - **Blind Spots:**
-  - Different usernames between IdP and endpoint (e.g., `john.doe@corp.com` in Okta vs. `CORP\jdoe` on endpoint) — username normalization must happen upstream or in a lookup
-  - Time gaps exceeding 4 hours between the identity anomaly and subsequent endpoint activity
-  - Endpoint alerts that fire before the identity alert (reversed temporal order is filtered out — but the attacker may already have been on the endpoint before the identity anomaly was detected)
-  - Cloud-managed devices where endpoint telemetry uses a different user identifier than the IdP
-
+  - Unresolved aliases split the chain; track the identity resolution rate.
+  - Identity alerts that carry no `user.name` (some gateway logs log only a session ID): resolve the session to a user at ingest.
+  - Chains longer than 4 hours fall to CORR-3A and CORR-3B.
 - **False Positives:**
-  - **Helpdesk users**: Legitimate password resets (identity alert) followed by remote support tool usage on endpoints (endpoint alert). Mitigation: exclude known helpdesk accounts or tag in lookup.
-  - **New employee onboarding**: First-time MFA enrollment (identity alert) plus initial software installation (endpoint alert). Mitigation: correlate with HR onboarding dates.
-  - **VPN + endpoint management**: VPN authentication anomaly (identity) followed by routine endpoint management activity. Mitigation: tune identity rule sensitivity for VPN-related alerts.
-
+  - Helpdesk password resets followed by remote-support tooling: tune the source identity rule for the helpdesk workflow, keyed on the ticketing integration.
+  - New-hire MFA enrollment followed by software installs: onboarding-date field on the identity record.
+  - Travel with corporate VPN: geo-based identity rules should already account for corporate egress; fix there.
 - **Tuning:**
-  1. Escalation gap threshold — add `AND Esql.escalation_gap_minutes <= 120` to focus on rapid escalation chains
-  2. Remove temporal ordering constraint (`Esql.earliest_identity <= Esql.earliest_endpoint`) if you want bidirectional detection
-  3. Add `AND Esql.host_count >= 1` to require endpoint activity to be tied to a specific host
-  4. Cross-domain bonus multiplier (default: 1.5) — increase to 2.0 for high-value user populations
-  5. Add username normalization via LOOKUP JOIN against a username mapping index if IdP and endpoint use different naming conventions
+  1. Add `AND Esql.gap_minutes <= 120` to focus on fast chains.
+  2. The cross-domain multiplier (1.5) can be raised for privileged principals (`is_privileged` on the identity record).
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Required fields**: `user.name`, `event.dataset`, `@timestamp`, `signal.rule.severity`, `kibana.alert.workflow_status`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.name`, `kibana.alert.rule.threat.tactic.name`, `host.name`, `related.ip`
-- **Minimum volume**: 1+ identity-domain alert AND 1+ endpoint-domain alert for the same `user.name` within 4h
-- **Critical dependency**: Consistent `user.name` field across identity and endpoint data sources
+- **Index**: `.alerts-security.alerts-*` (Elastic 9.x)
+- **Required fields**: `@timestamp`, `user.name`, `event.dataset`, `source.ip`, `source.geo.country_iso_code`, `host.name`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.threat.tactic.id`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.uuid`
+- **Minimum volume**: 1 identity-stage alert and 1 later action alert for one principal in 4h
 
 ## Dependencies
 
-- No required lookup indices
-- **Optional**: `lookup-critical-assets` — applies criticality multiplier to risk scores. If unavailable, remove the LOOKUP JOIN block from the query.
-- Upstream requirement: Username normalization between IdP and endpoint sources (either at ingest or via lookup)
+- **Required**: `lookup-domain-map` including `identity` and `remote_access` categories.
+- **Strongly recommended**: `lookup-identity-alias` ([identity resolution pattern](../identity-resolution-pattern.md), [UC-33](../../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)). Without it the rule joins on raw `user.name` and misses cross-format chains.
 
 ## Validation
 
-Red team scenario:
-1. Trigger an Okta impossible-travel alert or failed MFA alert for the test user (identity domain)
-2. Within 1 hour, execute a malware sample or suspicious tool (e.g., Mimikatz) on an endpoint logged in as the same user (endpoint domain)
+Unvalidated design -- test before production.
 
-Expected result: User appears with `Esql.identity_alert_count >= 1`, `Esql.endpoint_alert_count >= 1`, `Esql.earliest_identity <= Esql.earliest_endpoint`, severity = critical (if both alerts are high+).
+1. Sign-in risk or MFA-fatigue alert for `jsmith@corp.example`, then within 1 hour a credential-access alert on `WS-FINANCE-04` as `CORR\jsmith`. Expect one alert, chain `identity_to_endpoint`.
+2. CORR-5H path: VPN anomaly alert for the test user, then an NDR alert tagged TA0008 from the VPN-assigned address resolved to the user. Expect `remote_access_to_lateral`, critical.
+3. Negative: endpoint alert only, no identity stage.
 
 ## Elastic Comparison
 
-Elastic does not ship an identity-to-endpoint escalation correlation rule. The Risk Score engine accumulates risk per user across all domains but does not evaluate cross-domain temporal ordering or require specific domain pairings. CORR-2B adds explicit identity-then-endpoint sequencing, cross-domain bonus scoring, and escalation gap measurement.
+Elastic does not ship an identity-to-endpoint sequencing rule; entity risk scoring accumulates across domains without ordering. Identity providers increasingly ship ITDR detections of their own; treat those as identity-stage inputs to this join, which only the SIEM can make across domains.

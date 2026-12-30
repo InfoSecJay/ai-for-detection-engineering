@@ -1,95 +1,115 @@
-# Container Escape Chain
+# Container and Kubernetes Workload Compromise Chain
 
 ---
 
 ## Metadata
 
 - **Rule ID:** `CORR-5K`
-- **Tier:** 5 — Domain-Specific Correlation
+- **Tier:** 5 -- Domain-Specific Correlation (family F3 Chains; DEBMM Tier 2 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect container-related alert patterns that indicate a container escape attempt or successful breakout to the host. The chain typically involves a privileged container alert, followed by host filesystem mount or namespace access, followed by host-level resource access. Container escapes are high-impact because they allow an attacker to break out of the container isolation boundary and compromise the underlying host and potentially all other containers on that host.
-- **Join Key(s):** `cloud.instance.id` OR `container.id`
-- **Lookback:** 2 hours
+- **Description:** Detect a multi-stage compromise of a Kubernetes workload: code execution inside a pod (exploited service, suspicious child of a web or worker process), followed by credential harvesting (environment-variable secrets, Kubernetes Secret get/list by the pod's service account), followed by expansion (privileged or host-mounted pod creation, escape to the node, or outbound connections to unusual destinations). Escape to the host is one ending, not the only one; in the 2026 cases the attacker more often used the workload's own credentials to move into the cluster and the cloud account.
+- **Join Key(s):** `workload_key` = cluster + namespace (from runtime alerts and Kubernetes audit alerts), with `container.id` and `host.name` carried as context
+- **Lookback:** 4 hours
 - **Schedule:** Every 10 minutes
-- **Priority:** P2
+- **Priority:** P1
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F3`
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Maturity:** DEBMM Tier 2 (kill-chain correlation; requires container runtime and Kubernetes audit telemetry from Tier 1). AI layer: incident reconstruction in [UC-12](../../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md), A2.
+- **Alert suppression:** per `workload_key` for 2 hours.
+- **Latency SLO:** event to correlation alert under 10 minutes.
+- **Absorbed:** none.
 
 ## Query
 
+> Unvalidated design for the 2027 rebuild -- parse and test against your own alert index before production. Kubernetes field names depend on your integrations; verify them. Thresholds are hypotheses.
+
 ```esql
-FROM .internal.alerts-security.alerts-default
-| WHERE @timestamp > NOW() - 2 HOURS
-    AND kibana.alert.workflow_status == "open"
-    AND (container.id IS NOT NULL OR cloud.instance.id IS NOT NULL)
-    AND (
-        event.dataset LIKE "cloud*" OR event.dataset LIKE "aws*"
-        OR event.dataset LIKE "gcp*" OR event.dataset LIKE "azure*"
-        OR event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-        OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*"
-    )
+FROM .alerts-security.alerts-*
+| WHERE @timestamp > NOW() - 4 HOURS
+// Closed alerts are NOT filtered out. A triage agent closing an alert must not hide it from correlation.
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|")
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| LOOKUP JOIN lookup-domain-map ON event.dataset
 | EVAL
-    Esql.container_key = COALESCE(container.id, cloud.instance.id),
+    k8s_namespace = COALESCE(orchestrator.namespace, kubernetes.audit.objectRef.namespace, kubernetes.namespace),
+    k8s_cluster = COALESCE(orchestrator.cluster.name, "default-cluster")
+| WHERE k8s_namespace IS NOT NULL
+| EVAL
+    workload_key = CONCAT(k8s_cluster, "/", k8s_namespace),
+    techniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.id, "|"), ""), "|"),
+    subtechniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.subtechnique.id, "|"), ""), "|"),
+    // Stage 1, execution in the workload: T1190 exploit public-facing app, T1203 client exploitation,
+    // T1059 interpreter, T1609 container administration command (exec into pod).
+    is_exec = CASE((techniques LIKE "*|T1190|*" OR techniques LIKE "*|T1203|*" OR techniques LIKE "*|T1059|*"
+            OR techniques LIKE "*|T1609|*"), 1, 0),
+    // Stage 2, credentials: T1552 unsecured credentials (env vars, files, T1552.007 container API),
+    // T1528 steal application access token (service account token), T1613 container and resource discovery.
+    is_cred = CASE((techniques LIKE "*|T1552|*" OR techniques LIKE "*|T1528|*" OR techniques LIKE "*|T1613|*"), 1, 0),
+    // Stage 3, expansion: T1610 deploy container (privileged pod), T1611 escape to host,
+    // T1068 privilege escalation exploit, T1550.001 application access token use, T1071 C2 over app protocols.
+    is_expand = CASE((techniques LIKE "*|T1610|*" OR techniques LIKE "*|T1611|*" OR techniques LIKE "*|T1068|*"
+            OR techniques LIKE "*|T1071|*")
+        OR subtechniques LIKE "*|T1550.001|*", 1, 0),
+    is_escape = CASE(techniques LIKE "*|T1611|*", 1, 0),
+    is_genai_process = CASE(domain_category == "ai_platform", 1, 0),
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3, 1
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3,
+        1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor),
-    is_priv_escalation = CASE(
-        kibana.alert.rule.threat.tactic.name == "Privilege Escalation"
-            OR kibana.alert.rule.name LIKE "*Privileged*Container*"
-            OR kibana.alert.rule.name LIKE "*Capabilities*"
-            OR kibana.alert.rule.name LIKE "*Privilege*Escalat*"
-            OR kibana.alert.rule.name LIKE "*Root*Container*",
-            1, 0
-    ),
-    is_host_access = CASE(
-        kibana.alert.rule.name LIKE "*Host*Mount*"
-            OR kibana.alert.rule.name LIKE "*Host*Namespace*"
-            OR kibana.alert.rule.name LIKE "*Host*PID*"
-            OR kibana.alert.rule.name LIKE "*Host*Network*"
-            OR kibana.alert.rule.name LIKE "*Container*Escape*"
-            OR kibana.alert.rule.name LIKE "*Breakout*"
-            OR kibana.alert.rule.name LIKE "*chroot*"
-            OR kibana.alert.rule.name LIKE "*nsenter*",
-            1, 0
-    )
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    status_factor = CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    alert_risk = severity_weight * bbr_factor * status_factor
 | STATS
     Esql.alert_count = COUNT(*),
-    Esql.first_seen = MIN(@timestamp),
-    Esql.last_seen = MAX(@timestamp),
-    Esql.total_risk_score = SUM(alert_risk),
-    Esql.technique_count = COUNT_DISTINCT(kibana.alert.rule.threat.technique.name),
-    Esql.has_priv_escalation = MAX(is_priv_escalation),
-    Esql.has_host_access = MAX(is_host_access),
-    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.name),
+    Esql.has_exec = MAX(is_exec),
+    Esql.has_cred = MAX(is_cred),
+    Esql.has_expand = MAX(is_expand),
+    Esql.has_escape = MAX(is_escape),
+    Esql.has_genai = MAX(is_genai_process),
+    Esql.technique_count = COUNT_DISTINCT(kibana.alert.rule.threat.technique.id),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
+    Esql.risk_score = SUM(alert_risk),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
     Esql.rule_names = VALUES(kibana.alert.rule.name),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.host_values = VALUES(host.name),
-    Esql.user_values = VALUES(user.name),
-    Esql.container_names = VALUES(container.name),
-    Esql.container_images = VALUES(container.image.name)
-  BY Esql.container_key
-| WHERE Esql.technique_count >= 2
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.container_ids = VALUES(container.id),
+    Esql.container_images = VALUES(container.image.name),
+    Esql.pod_names = VALUES(orchestrator.resource.name),
+    Esql.audit_users = VALUES(kubernetes.audit.user.username),
+    Esql.node_hosts = VALUES(host.name),
+    Esql.domain_values = VALUES(domain_category),
+    Esql.alert_ids = VALUES(kibana.alert.uuid),
+    Esql.first_seen = MIN(@timestamp),
+    Esql.last_seen = MAX(@timestamp)
+  BY workload_key
+| EVAL Esql.stage_count = Esql.has_exec + Esql.has_cred + Esql.has_expand
+| WHERE Esql.stage_count >= 2
 | EVAL
-    Esql.risk_score = Esql.total_risk_score,
+    entity_type = "k8s_namespace",
+    entity_value = workload_key,
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
     Esql.correlation_severity = CASE(
-        Esql.has_priv_escalation == 1 AND Esql.has_host_access == 1, "critical",
-        Esql.has_priv_escalation == 1, "high",
-        Esql.technique_count >= 2, "medium",
-        "low"
+        Esql.stage_count == 3 OR Esql.has_escape == 1, "critical",
+        Esql.has_cred == 1, "high",
+        "medium"
     ),
     Esql.description = CONCAT(
-        "Container escape chain on ", Esql.container_key,
-        " | Privilege escalation: ", TO_STRING(Esql.has_priv_escalation),
-        " | Host access: ", TO_STRING(Esql.has_host_access),
-        " | ", TO_STRING(Esql.technique_count), " techniques",
-        " | ", TO_STRING(Esql.unique_rules), " rules",
-        " | Risk Score: ", TO_STRING(Esql.risk_score),
-        " | Window: ", TO_STRING(Esql.first_seen), " to ", TO_STRING(Esql.last_seen)
+        "Kubernetes workload compromise chain in ", workload_key,
+        " | Exec: ", TO_STRING(Esql.has_exec),
+        " | Credentials: ", TO_STRING(Esql.has_cred),
+        " | Expansion: ", TO_STRING(Esql.has_expand),
+        " | Escape: ", TO_STRING(Esql.has_escape),
+        " | ", TO_STRING(Esql.technique_count), " techniques, ", TO_STRING(Esql.alert_count), " alerts",
+        " | Risk: ", TO_STRING(Esql.risk_score)
     )
 | SORT Esql.risk_score DESC
 | LIMIT 50
@@ -97,55 +117,65 @@ FROM .internal.alerts-security.alerts-default
 
 ## Strategy
 
-Filters to container-related alerts by matching on container and cloud datasets. Uses the compound join key of `COALESCE(container.id, cloud.instance.id)` to correlate alerts at the container or instance level. Classifies alerts into privilege escalation and host access categories. Requires at least 2 distinct techniques to fire, ensuring the rule captures multi-step escape attempts rather than single misconfigurations.
+The previous version keyed on `container.id` and classified alerts by rule-name substrings such as `"*Privileged*Container*"`. Both fail on the modern chain: Kubernetes audit alerts (Secret list, pod create) carry no container ID, and container IDs churn as pods restart. This version keys on cluster plus namespace, which both runtime alerts and audit alerts carry, and classifies by technique ID into three stages. Two of three stages fire the rule; all three, or any escape to host, is critical.
+
+The chain is built from the Hugging Face dataset-pipeline breach. An autonomous agent gained code execution in a Kubernetes conversion-worker pod through a malicious dataset, harvested cloud and cluster credentials, moved laterally, and ran self-migrating C2; roughly 17,600 attacker actions were reconstructed. Elastic mapped the stages to existing detections: suspicious child of a web server, environment-variable secret collection, GenAI process accessing sensitive files, Kubernetes Secret get/list from a pod service account, privileged pod creation, and a GenAI process connecting to an unusual domain (OBSERVED as reported by Hugging Face and OpenAI, relayed by Elastic, 2026-07-31, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/ai-agent-attack-detection-hugging-face-breach)). The lesson for correlation is that each of those rules fired on its own; the namespace pivot is what turns them into one incident.
+
+`Esql.has_genai` flags when any member alert came from the AI-platform domain, which matters for model-serving and data-processing workloads where the compromised process is itself an AI component.
 
 ## Severity Logic
 
 | Condition | Severity |
 |-----------|----------|
-| Container escape + host access | Critical |
-| Privilege escalation in container | High |
-| 2+ container techniques | Medium |
+| All three stages, or any escape-to-host technique (T1611) | Critical |
+| Two stages including credential harvesting | High |
+| Execution plus expansion without a credential stage | Medium |
 
 ## Notes
 
 - **Blind Spots:**
-  - Serverless container environments (AWS Fargate, Azure Container Instances) where container IDs may not be preserved in alerts
-  - Container escapes via kernel exploits that bypass userspace detection entirely
-  - Ephemeral containers that are destroyed before alert processing completes
-  - Container runtime environments without EDR agent coverage inside containers
+  - **Pod-to-node mapping.** A node-level alert after a successful escape carries `host.name` but no namespace, so it does not join. CORR-1B (per host) and CORR-1F (cloud resource) cover the node; `Esql.node_hosts` lists nodes seen inside the namespace for pivoting.
+  - **Namespace granularity.** Busy shared namespaces merge unrelated workloads. Use a finer key (namespace plus workload label) where your telemetry carries it.
+  - **Cloud pivot.** Harvested cloud credentials used outside the cluster land in cloud audit alerts with no namespace. CORR-2I (cloud persistence chain) and CORR-4A (shared source indicator) carry that part.
+  - **No runtime sensor in the pod.** Without container runtime telemetry, stage 1 is invisible and only audit-log stages remain.
 
 - **False Positives:**
-  - **Privileged containers for infrastructure**: Some legitimate workloads require privileged containers (monitoring agents, storage drivers). Mitigation: maintain a list of expected privileged container images.
-  - **Container orchestration operations**: Kubernetes system containers that mount host paths for kubelet, kube-proxy, etc. Mitigation: exclude known system namespace containers.
-  - **CI/CD build containers**: Docker-in-Docker builds that require host Docker socket access. Mitigation: exclude known CI/CD runner container images.
+  - **Platform tooling.** Operators, CI runners, and monitoring agents list Secrets and create privileged pods by design. Mitigation: exceptions on the specific service account and image, not on the namespace.
+  - **Developers using `kubectl exec`.** T1609 in development namespaces. Mitigation: scope by namespace environment label; keep production strict.
+  - **Security scanners.** Cluster scanners enumerate resources. Mitigation: exception on the scanner service account.
 
 - **Tuning:**
-  1. Customize the `is_priv_escalation` and `is_host_access` CASE patterns for your container security detection rule names
-  2. Add container image name filtering -- exclude known infrastructure container images that legitimately run privileged
-  3. `technique_count` threshold (default: 2) -- keep at 2 because container escape chains typically involve exactly 2-3 steps
-  4. Consider adding Kubernetes namespace filtering if available -- system namespaces (kube-system, monitoring) generate expected privileged activity
+  1. **Stage threshold** (default: 2 of 3) -- keep at 2; a single stage is already a base-rule alert.
+  2. **Technique sets** -- align with your container and Kubernetes rule packs; document each change.
+  3. **Field names** -- replace the COALESCE inputs with the namespace and cluster fields your integrations actually populate.
+  4. **Lookback** -- 4 hours covers an automated chain; human-paced chains can take longer. Extend only with a cost note.
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Required fields**: `container.id`, `cloud.instance.id`, `event.dataset`, `signal.rule.severity`, `kibana.alert.rule.name`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.threat.technique.name`, `kibana.alert.rule.threat.tactic.name`, `@timestamp`, `host.name`, `user.name`, `container.name`, `container.image.name`
-- **Minimum data sources**: At least one container security or cloud workload protection integration with container-aware detection rules
-- **Minimum volume**: 2+ container-related alerts with distinct techniques for same container/instance within 2h
+- **Index**: `.alerts-security.alerts-*`
+- **Required fields**: `orchestrator.namespace`, `orchestrator.cluster.name`, `orchestrator.resource.name`, `kubernetes.audit.objectRef.namespace`, `kubernetes.audit.user.username`, `container.id`, `container.image.name`, `host.name`, `event.dataset`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.rule.threat.technique.subtechnique.id`, `kibana.alert.uuid`, `@timestamp`
+- **Minimum data sources**: Kubernetes audit logs and container runtime telemetry with detection rules on both
+- **Platform**: Elastic 9.x (LOOKUP JOIN GA in 8.19/9.1)
+- **Minimum volume**: alerts from 2 of 3 stages in the same namespace within 4 hours
 
 ## Dependencies
 
-None required.
+- **Required**: `lookup-domain-map` (schema in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
+- **Upstream**: Kubernetes audit logging at a level that records Secret reads and pod creation; see [Prerequisite 01](../../prerequisites/01-data-foundations.md).
 
 ## Validation
 
-In a test container environment:
-1. Run a privileged container (triggers privileged container alert)
-2. Mount the host filesystem from within the container (triggers host mount alert)
-3. Access host resources through the mount point (triggers host access or escape alert)
+In a test cluster namespace `ns-test`:
+1. Exec into a pod and run a shell from the web process (stage 1).
+2. From the pod, read environment variables containing a canary secret and list Secrets with the pod's service account (stage 2).
+3. Create a privileged pod with a host path mount (stage 3).
 
-Expected result: Container/instance appears with `Esql.has_priv_escalation == 1`, `Esql.has_host_access == 1`, severity of critical.
+Expected: one row for `test-cluster/ns-test`, `Esql.stage_count == 3`, severity critical. Run steps 1 and 3 only and expect severity medium.
 
 ## Elastic Comparison
 
-Elastic ships individual container security rules (e.g., "Kubernetes Pod Created with HostPID", "Privileged Docker Container Creation") but does not correlate them into an escape chain for the same container. CORR-5K detects the multi-step container escape pattern that individual rules cannot identify.
+Elastic ships individual container and Kubernetes rules (privileged pod creation, Secret access from a pod service account, suspicious child processes in containers) and, per the Hugging Face analysis above, they cover each stage. Elastic does not ship a deterministic rule that joins runtime and audit stages for one workload. CORR-5K provides that join.
+
+## Changelog
+
+Changelog: 2026-12-30 -- Reframed from container escape to Kubernetes workload compromise (execution, credentials, expansion) using the Hugging Face breach chain; key moved from `container.id` to cluster plus namespace so audit alerts join; rule-name LIKE classification replaced by technique-ID sets; closed alerts counted with `Esql.ai_closed_count`; generic domain lookup; `kibana.alert.severity` replaces `signal.rule.severity`; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions: correlation output excluded by the `Rule Type: Correlation` tag, triage-agent closures identified by the `ai-triage` workflow tag, one identity alias lookup (`lookup-identity-alias`), pipe-delimited ID tokens, standard metadata lines.

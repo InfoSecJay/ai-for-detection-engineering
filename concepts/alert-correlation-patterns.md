@@ -1,560 +1,188 @@
-# Alert Correlation Patterns: Industry State of the Art (2025-2026)
+# Alert Correlation Patterns: Design Principles for 2027
 
 ## Overview
 
-This document surveys how industry-leading detection engineering teams approach alert correlation rules in 2025-2026. It covers the dominant correlation architectures (user-centric, asset-centric, kill-chain-centric), weighted scoring models, temporal windowing, MITRE ATT&CK integration, entity behavior analytics, and platform-specific capabilities across Splunk, Elastic, Microsoft Sentinel, Panther, and Anvilogic.
+This is the design-principles document for alert correlation in this repo. It explains why correlation is built the way it is; the rules themselves live in the [correlation rule catalog](../correlation-rules/correlation-rule-catalog.md), and the harmonized implementation conventions (tags, lookups, output contract) are in the catalog's [Conventions](../correlation-rules/correlation-rule-catalog.md#conventions) section. Nothing here re-implements a catalog rule.
 
-Alert correlation is the practice of grouping related alerts, identifying parent-child relationships, and surfacing root causes instead of symptoms. The fundamental shift in 2025-2026 is the move away from one-alert-one-incident thinking toward multi-signal, entity-centric correlation where individual low-fidelity signals are accumulated and scored before generating analyst-facing incidents.
+Elastic is the reference SIEM for every example ("for example, in Elastic ..."); the patterns port to any platform that can query its own alerts. EDR is generic: "the EDR", meaning endpoint telemetry with process ancestry and command lines.
 
----
-
-## 1. Multi-Signal Correlation Patterns
-
-Modern detection engineering teams organize correlation around four primary patterns. These are not mutually exclusive -- mature programs combine them.
-
-### User-Centric Correlation
-
-All signals are joined on a resolved user identity (e.g., `user.name`, `actor.alternateId`, `user_identity.arn`). The question being answered: *What is this user doing across all systems, and does the aggregate pattern look malicious?*
-
-**How it works:** Every detection that fires for a given user contributes a signal to that user's risk profile. Signals from identity providers (Okta, Entra ID), endpoints (process execution under that user context), cloud APIs (CloudTrail actions by that IAM principal), and email (messages sent/received by that user) are joined on the resolved user identity. When the accumulated signals cross a threshold or match a pattern, a correlated incident is generated.
-
-**Where it excels:** Insider threat detection, compromised credential detection, account takeover chains. Any scenario where the attacker operates under a single identity across multiple systems.
-
-**Where it fails:** Attackers who pivot between identities (credential theft leading to impersonation of a different user). Environments where user identity resolution is poor (shared accounts, service accounts mapped to generic names, inconsistent naming between systems).
-
-**Implementation examples:**
-- Splunk RBA: Risk events are assigned to a `risk_object` of type `user`. Risk incident rules aggregate risk scores per user over a time window.
-- Microsoft Sentinel UEBA: The Behaviors layer maps anomalies to user entities and builds behavioral timelines per user across data sources.
-- Elastic Entity Analytics: Entity risk scoring tracks risk score changes for user entities across SIEM, cloud, and endpoint sources.
-
-### Asset-Centric (Host-Centric) Correlation
-
-All signals are joined on a resolved host identity (e.g., `host.name`, `host.id`, `agent.id`, `source.ip` mapped to asset inventory). The question: *What is happening on this machine across all telemetry sources?*
-
-**How it works:** Endpoint detections, network alerts involving this host's IP, identity events where this host is the source, and cloud events originating from this host are accumulated against the asset identity. Correlation looks for patterns like: process execution alert + network C2 beacon alert + DNS anomaly alert, all on the same host within a time window.
-
-**Where it excels:** Endpoint compromise detection, malware infection chains, host-based kill chain progression. Any scenario where the attacker establishes a foothold on a single machine and operates from it.
-
-**Where it fails:** Cloud-native environments where "host" is ephemeral (serverless, containers). Environments where host identity resolution is unreliable (DHCP churn, NAT obscuring real source IPs). Attacks that distribute activity across many hosts to avoid per-host threshold triggering.
-
-**Implementation examples:**
-- Splunk RBA: Risk events assigned to a `risk_object` of type `system`.
-- Elastic Entity Analytics: Entity risk scoring for host entities correlating endpoint, network, and cloud signals.
-- Palo Alto Cortex XSIAM: ML-driven alert grouping stitches related alerts for the same endpoint into unified incidents.
-
-### Session-Centric Correlation
-
-Signals are joined on a session identifier (e.g., authentication session ID, VPN session, cloud API session token). The question: *Within this authenticated session, does the sequence of actions constitute an attack?*
-
-**How it works:** A session is a bounded period of authenticated activity. Correlation tracks all actions within a session and evaluates them as a sequence. This is particularly powerful for cloud environments where CloudTrail events share a session token, or for web application attacks where a session cookie ties together a series of requests.
-
-**Where it excels:** Cloud privilege escalation (sequence of API calls within a single assumed-role session), web application attacks, post-authentication abuse chains.
-
-**Where it fails:** Attacks that span multiple sessions. Environments where session tracking is unreliable or sessions are extremely short-lived.
-
-### Kill-Chain-Centric Correlation
-
-Signals are joined on a combination of entity (user or host) and ATT&CK tactic progression. The question: *Is this entity experiencing a sequence of activities that maps to a multi-stage attack?*
-
-**How it works:** Each detection rule is tagged with its ATT&CK tactic(s). Correlation rules look for an entity accumulating signals across multiple tactics in a sequence that suggests attack progression -- for example, Initial Access signal followed by Execution signal followed by Credential Access signal on the same host within a time window.
-
-**Where it excels:** APT detection, sophisticated multi-stage attacks that would otherwise appear as isolated low-severity alerts at each individual stage.
-
-**Where it fails:** Attacks that do not follow canonical kill chain ordering. High false positive rates if tactic mappings are inaccurate or if legitimate administrative activity touches multiple tactics. Requires high-quality ATT&CK tagging on all contributing rules.
-
-**Implementation examples:**
-- Splunk RBA: The out-of-the-box risk incident rule "ATT&CK Tactic Threshold Exceeded for Object Over Previous 7 Days" fires when a single entity accumulates risk events spanning a configurable number of distinct ATT&CK tactics.
-- Microsoft Sentinel Fusion: The Fusion correlation engine uses ML to automatically detect multistage attacks by correlating anomalous behaviors across kill chain stages, generating "Possible multistage attack activities detected by Fusion" incidents.
-- Anvilogic Threat Scenarios: Drag-and-drop canvas for building multi-stage correlation rules mapped to ATT&CK, threading vendor alerts, queries, and intel-enriched detections across kill chain stages.
+> **Changelog: 2026-12-30** -- Rewritten from a 2025-2026 market survey into the single correlation design-principles document. Absorbed the gap analysis and multi-tier design of the former correlation rule framework document (its rule implementations were superseded by the catalog). Added machine-speed design, the all-statuses input rule, the AI-on-top layer, and verify-status flags on every ES|QL feature newer than 9.1. Splunk RBA and Sentinel survey sections removed except one short comparison.
 
 ---
 
-## 2. Weighted Scoring Models for Alert Correlation
+## 1. Deterministic correlation first
 
-### Splunk Risk-Based Alerting (RBA) -- The Reference Implementation
+Correlating alerts by a shared entity inside a window is a query problem. It is cheap, auditable, testable, and reproducible, and it is the layer every AI consumer stands on. Three rules follow.
 
-Splunk's RBA is the most widely adopted weighted scoring model for alert correlation in the industry as of 2025-2026. The core architecture:
-
-**Risk Score Formula:**
-
-```
-risk_score = (impact * confidence) / 100
-```
-
-Where `impact` (0-100) represents the potential damage if the activity is truly malicious, and `confidence` (0-100) represents how likely this specific observation is to be malicious. Both are set by the detection author.
-
-**Risk Modifiers:**
-
-Risk scores are dynamically modified based on contextual attributes of the observed entity:
-- **Asset criticality:** A domain controller or crown-jewel database server receives a higher risk modifier than a developer workstation.
-- **User privilege level:** Activity by a domain admin receives a higher modifier than a standard user.
-- **External exposure:** An internet-facing server receives a higher modifier than an internal-only system.
-- **Threat intelligence match:** An IP or domain appearing in threat feeds receives an additional risk modifier.
-
-**Risk Incident Rules (RIR):**
-
-Risk events accumulate in the risk index. Risk Incident Rules periodically scan the risk index for entities whose aggregated risk exceeds defined thresholds. The default out-of-the-box rules use two temporal windows:
-- "Risk Threshold Exceeded for Object Over 24 Hour Period" -- short-term burst detection.
-- "ATT&CK Tactic Threshold Exceeded for Object Over Previous 7 Days" -- multi-stage progression detection.
-
-When a Risk Incident Rule fires, it generates a Risk Notable -- a high-fidelity, correlated alert that aggregates all contributing risk events for the entity. Analysts triage Risk Notables, not individual risk events.
-
-**Why it works:** RBA reduces alert volume dramatically while increasing fidelity. Individual noisy detections that would generate too many false positives as standalone alerts are repurposed as risk contributors. A single failed SSH login is not an alert -- it is a risk event worth 5 points. Five failed SSH logins from different source IPs against the same server, combined with a new user account creation and a firewall policy change, all within 24 hours? That crosses the threshold and generates one high-confidence Risk Notable.
-
-### Elastic Entity Risk Scoring
-
-Elastic's approach (as of 8.x/9.x) calculates risk scores per entity (host, user, service) using signals from the SIEM detection engine, cloud security, and endpoint protection. Risk scores are aggregated using detection alerts and their severities. The Entity Analytics dashboard visualizes risk score changes over time, enabling analysts to identify entities experiencing escalating risk.
-
-### Google SecOps Risk Analytics
-
-Google Chronicle/SecOps provides Risk Analytics that evaluates risk associated with entities based on alert context, user behavior, and asset exposure. Automated risk scoring correlates diverse telemetry including SIEM logs, EDR alerts, IAM data, and network flows.
-
-### General Weighted Scoring Design Principles (Cross-Platform)
-
-Regardless of platform, effective weighted scoring models share these characteristics:
-
-1. **Dual-axis scoring:** Separate impact and confidence dimensions, multiplied together. This prevents a high-impact/low-confidence event from scoring the same as a low-impact/high-confidence event.
-2. **Context modifiers:** Static scores are adjusted by dynamic context (asset criticality, user privilege, threat intel enrichment).
-3. **Decay factors:** Risk scores should decrease over time if no additional signals appear. Algorithms assign a decay factor to each risk type specifying how soon the risk score returns to normal. Without decay, stale risk accumulates and creates noise.
-4. **Threshold tuning:** Risk incident thresholds must be calibrated per environment. A threshold of 100 risk points may generate 5 incidents/day in one environment and 500 in another. Threshold tuning is an ongoing operational activity.
-5. **Transparency:** Every Risk Notable should show its contributing risk events -- analysts must be able to understand why this entity crossed the threshold.
+1. **Correlation before AI.** Deterministic correlation and risk scoring are a hard prerequisite at DEBMM Tier 2 before AI correlation is trusted; a labeled correlation golden set is a hard gate at Tier 3 ([maturity model](../maturity-model/README.md)).
+2. **AI on top, never instead.** LLM grouping is an overlay that must be measured for false merges and over-splits against the deterministic layer. No published false-merge rates for LLM alert grouping exist, vendor or academic (PRACTITIONER-OPINION, 2026, [arXiv 2509.12923](https://arxiv.org/html/2509.12923v2); [Xurrent](https://www.xurrent.com/blog/your-alerts-know-theyre-related-they-still-cant-tell-you-why)).
+3. **Correlation reads everything.** The single most important 2027 fix: a correlation rule reads every alert in its window regardless of workflow status. Alerts closed by a triage agent are counted at reduced weight, never dropped. Otherwise the AI triage layer starves the deterministic layer that exposes agentic intrusions, which in 2026 were piles of medium and low alerts tied together only by correlation (OBSERVED, AI role inferred, 2026-11-13, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)).
 
 ---
 
-## 3. Temporal Windowing and Decay in Correlation Rules
+## 2. What the naive pattern gets wrong
 
-### Temporal Windows
+Most teams start with one rule: "alerts from multiple integrations for a single user", aggregating by `user.name` with a minimum rule count, a minimum data-source count, and at least one high or critical alert. It queries the alerts index (correct), keeps building blocks out of the severity counts (correct), and namespaces computed fields with `Esql.` (correct). Its gaps are the reason the catalog has eight tiers:
 
-Temporal windowing defines the time boundary within which events must occur to be correlated. All correlation rules depend on temporal logic.
-
-**Fixed Windows:**
-
-The simplest approach: "count events within the last N hours/days."
-- Splunk RBA default: 24-hour window (short-term) and 7-day window (multi-stage).
-- Elastic EQL `maxspan`: Constrains sequence queries to a specific timespan. All events in a matching sequence must occur within this duration from the first event's timestamp. Example: `sequence by host.name with maxspan=15m` requires all events in the sequence to occur within 15 minutes.
-- Microsoft Sentinel Fusion: Uses 30 days of historical data to train the ML correlation engine, but individual incident correlations are bounded to shorter operational windows.
-
-**Sliding Windows:**
-
-Events are continuously evaluated as they arrive. The window "slides" forward in time. Most SIEM correlation engines implement sliding windows for real-time detection.
-
-**Session-Bounded Windows:**
-
-The window is defined by a logical session rather than a fixed time. Start when authentication occurs, end when the session terminates. Useful for cloud API correlation where a session token defines the activity boundary.
-
-**Sequence Windows (Ordered Temporal Correlation):**
-
-Events must occur in a specific order within the time window. Elastic's EQL sequence queries are the canonical example:
-
-```
-sequence by host.name with maxspan=30m
-  [process where event.type == "start" and process.name == "powershell.exe"]
-  [network where destination.port == 443]
-  [file where event.action == "creation" and file.extension == "exe"]
-```
-
-This fires only if: PowerShell starts, then makes an HTTPS connection, then an executable file is created -- all on the same host within 30 minutes, in that order.
-
-### Decay Mechanisms
-
-Decay addresses a fundamental problem: risk events that occurred 6 days ago should not carry the same weight as events that occurred 1 hour ago when evaluating whether an entity is currently under attack.
-
-**Linear Decay:**
-
-Risk score decreases by a fixed amount per time unit. Simple but often too aggressive -- a significant event from 3 days ago may still be relevant.
-
-```
-effective_score = original_score - (decay_rate * hours_since_event)
-```
-
-**Exponential Decay:**
-
-Risk score decreases exponentially, preserving more weight for recent events while gradually reducing older ones. More commonly used in practice.
-
-```
-effective_score = original_score * e^(-lambda * hours_since_event)
-```
-
-Where `lambda` is the decay constant. A half-life of 24 hours means an event retains 50% of its original risk score after one day.
-
-**Step Decay:**
-
-Risk score drops at defined intervals rather than continuously. For example: full score for 24 hours, 50% for days 2-3, 25% for days 4-7, then drops to zero. Easier to reason about and tune than continuous decay.
-
-**No Decay (Window-Based):**
-
-Some implementations skip decay entirely and instead use hard window boundaries. Events contribute full risk within the window and zero risk outside it. Splunk's default RBA rules operate this way -- the 24-hour and 7-day windows are hard boundaries, not decay curves. This is simpler to implement and explain but creates "cliff edges" where an entity's risk drops suddenly when old events fall outside the window.
-
-**Platform-Specific Decay:**
-
-- Splunk RBA: Default rules use window-based (no decay). Custom risk incident rules can implement decay by applying time-based multipliers in the SPL search.
-- UEBA platforms (Exabeam, Microsoft Sentinel UEBA): Typically use exponential or algorithmic decay where the weight assigned to each risk type includes a decay factor specifying how quickly the risk score returns to normal.
-- Elastic Entity Risk Scoring: Risk scores incorporate alert recency as a factor in the aggregate calculation.
+| Gap | Symptom | Catalog answer |
+|---|---|---|
+| One entity dimension | Host-centric malware under SYSTEM, IP-centric operators, and cross-entity chains never converge on one `user.name` | Typed entities: user, host, source IP, cloud workload, indicator (Tiers 1 and 4) |
+| Equal weighting | A critical credential-dumping alert counts the same as a low firewall block | Severity weight x building block factor x status factor; criticality and privilege multipliers (Tier 3) |
+| No temporal design | Five alerts in ten minutes look like five alerts in seven days | Several windows per question, adaptive windows (section 5) |
+| Tactics collected, not used | Tactic diversity, the strongest multi-stage signal, sits in the output unread | Stage and tactic-ID logic (Tier 2), v19-safe |
+| Dataset count as diversity | Three endpoint datasets pass a "3 data sources" threshold | Count domains from one domain map, not datasets |
+| No host spread | One user on 15 hosts looks like one user on one host | Host spread in user rules; lateral spread rule (CORR-2C) |
+| Name-pattern exclusions | `svc-*`, `*$` exclusions hide the identities attackers favor and hand them a naming convention | `identity_class` routing from identity resolution (CORR-1H) |
+| Single threshold | A borderline and a clearly malicious cluster get the same alert | Tiered correlation severity |
+| No baseline | The admin who always alerts fires daily | Velocity against the entity's own baseline (CORR-3C) |
+| No closed-alert handling | Open-only filters drop what the triage agent closed | All statuses, `Esql.ai_closed_count` |
+| No self-exclusion | Correlation alerts carry `user.name` and are re-counted by the next run | `Rule Type: Correlation` tag excluded from input |
 
 ---
 
-## 4. MITRE ATT&CK Kill Chain Coverage Scoring in Correlation
+## 3. Architecture: two layers of rules, then correlation families
 
-### Tactic-Based Correlation Thresholds
+**Layer 1 -- building blocks and base detections.** Building block rules detect one atomic behavior each, carry ATT&CK IDs and a severity, and do not page. In Elastic, building block alerts are written to the alerts index but hidden from the default Alerts view, so correlation can read them without cluttering the queue. One behavior per building block; test each independently; version them with the correlation rules that consume them, because a changed building block can silently break a correlation.
 
-The most operationally useful application of ATT&CK in correlation is not per-technique scoring but tactic diversity scoring: how many distinct ATT&CK tactics has this entity triggered signals in?
+**Layer 2 -- correlation rules.** Correlation rules read the alerts index, join on a typed entity, apply windows and thresholds, and write analyst-facing alerts. They are low-volume and precision-oriented. The catalog groups them into eight families by the question asked: entity (F1), identity and NHI (F2), chains (F3), risk accumulation (F4), novelty (F5), campaign (F6), agentic operator tempo (F7), and agent plane (F8).
 
-**Splunk's approach:** The "ATT&CK Tactic Threshold Exceeded" risk incident rule fires when a single risk object accumulates risk events spanning N or more distinct ATT&CK tactics within 7 days. The default threshold is typically 3-4 distinct tactics, but this is environment-dependent.
+**Layering is downstream, not suppressive.** One entity can fire Tier 1, 2, 3, 7, and 8 rules at once, and that is correct: each answers a different question. Do not suppress Tier 1 because Tier 3 fired; emit all fires and deduplicate downstream ([cross-rule deduplication](../correlation-rules/cross-rule-deduplication.md)).
 
-**Why tactic diversity matters more than technique count:** An entity with 10 risk events all in the Execution tactic may just be a noisy build server running scripts. An entity with 3 risk events spanning Initial Access, Execution, and Credential Access is exhibiting multi-stage attack progression -- even if the total risk score is lower.
+**Design principles carried into every rule** (from the former framework doc, updated):
 
-### Kill Chain Progression Scoring
-
-Advanced implementations assign bonus scores when an entity's accumulated signals demonstrate kill chain progression:
-
-```
-progression_bonus = base_bonus * (number_of_distinct_tactics - minimum_tactic_threshold)
-```
-
-For example, if the minimum threshold is 2 distinct tactics:
-- 2 tactics: No bonus (threshold just met).
-- 3 tactics: base_bonus * 1.
-- 5 tactics: base_bonus * 3.
-
-This rewards diversity of attack stages over depth in a single stage.
-
-### ML-Based Kill Chain Prediction
-
-Research published in 2025 demonstrates phase-aware ML frameworks that align MITRE ATT&CK techniques with the Lockheed Martin Cyber Kill Chain phases, achieving F1-scores of 97-99% for predicting adversarial techniques across kill chain phases. This enables predictive correlation -- given observed techniques in early phases, predict likely techniques in later phases and pre-position detection.
-
-### 2025 MITRE ATT&CK Evaluations: Correlation Implications
-
-The 2025 MITRE ATT&CK Enterprise Evaluation (featuring Scattered Spider and state-sponsored TTP emulation across endpoint, identity, and cloud) reinforced that platforms must automatically correlate telemetry into meaningful alerts across hybrid environments, particularly when multiple data sources must come together to explain a significant event. Vendors achieving top marks demonstrated cross-domain correlation as a core capability, not an add-on.
+1. Domain categorization over dataset counting, from one lookup.
+2. Weighted risk, not raw counts; criticality and privilege as multipliers.
+3. Tactic diversity and stage order as first-class thresholds, keyed to IDs.
+4. Host spread and identity spread as signals.
+5. Tiered output severity.
+6. Several windows per question, plus adaptive windows.
+7. Non-human identities routed to dedicated rules, never excluded by name.
+8. A stable output contract so dedup and AI consumers can rely on the fields.
 
 ---
 
-## 5. Entity Behavior Analytics Integration with Correlation Rules
+## 4. Elastic building blocks for correlation
 
-### The UEBA + Correlation Architecture
+Status labels are what this repo can support; check every feature against the release notes for your version before relying on it.
 
-UEBA systems and correlation rules serve different but complementary functions:
+| Building block | Use in correlation | Status |
+|---|---|---|
+| Building block rules (`building_block_type`) | Low-signal detections that feed correlation and risk without paging | GA |
+| EQL sequences (`sequence by ... with maxspan`, `until`, missing events) | Tight, ordered, same-entity sequences over events; the natural form for short chains such as CORR-8B Variant A | GA |
+| ES\|QL aggregations over `.alerts-security.alerts-*` (`STATS ... BY`, `MV_CONCAT`, `MV_SLICE`, `DATE_TRUNC`, `BUCKET`) | Every catalog correlation; multi-hour, cross-domain, risk-weighted | GA |
+| `LOOKUP JOIN` with lookup index mode | Domain map, identity alias, asset criticality, exposure, baselines; single-field joins | GA in 8.19/9.1, tech preview 8.18 ([Elastic](https://www.elastic.co/blog/esql-lookup-join-elasticsearch)) |
+| Multi-field and expression-based `LOOKUP JOIN` | Composite keys without building a key string | 9.2 per blog; verify against release notes. The catalog avoids it |
+| `INLINE STATS`, `TS` | Per-row aggregates; time series | Preview in 9.2 per research, GA 9.3 per earlier repo text; verify against release notes |
+| `CHANGE_POINT` | Baseline shifts in per-entity rates (an option for CORR-3C and 8E) | Preview since 9.1 per docs, minimum-sample constraints; verify against release notes |
+| `FORK`, FROM subqueries | Multi-branch queries; joining a live window to a precomputed rollup | Verify against release notes |
+| `COMPLETION` | A model call inside a query; the [UC-39](../use-cases/rule-content-engineering/39-llm-in-the-rule.md) pattern | GA 9.3 per research; verify against release notes. Not used in the catalog |
+| Entity risk scoring | 0-100 per entity from alert inputs, asset criticality, and privileged-user status | STANDARD, Elastic docs, 9.4 era ([Elastic](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-risk-scoring)) |
+| Entity store (9.4, ID-based) | Stable entity IDs and resolution of IdP-backed users; risk scoring moves from name-based to ID-based keys and history is not migrated | STANDARD, Elastic docs ([entity store](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-store), [risk scoring](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-risk-scoring)) |
+| Attack Discovery | LLM grouping of alerts into attack scenarios; verifies cited alert IDs before publishing (VENDOR-CLAIM, 2026-08-04, [What's new in 9.5](https://www.elastic.co/blog/whats-new-elastic-9-5-0)) | Overlay; measure for false merges (section 7) |
+| Alert suppression | Per-entity suppression so frequent schedules over long windows do not re-fire | GA for rule types that support it; verify for ES\|QL rules in your version |
 
-- **Correlation rules** are deterministic: "IF event A AND event B for the same entity within time window T, THEN alert." They detect known patterns.
-- **UEBA** is probabilistic: "This entity's behavior deviates from its established baseline by N standard deviations." It detects unknown-unknown anomalies.
+**Native first, catalog where it adds something.** Elastic published thirty-plus ES|QL higher-order rules over the alerts index (Security Labs, 2026-04-02, [Elastic](https://www.elastic.co/security-labs/blog/higher-order-detection-rules)), and native entity risk scoring covers much of what Tier 3 computes. The catalog keeps its own rules where it adds canonical identity, domain diversity from one map, closed-alert handling, explicit thresholds, or the tempo and agent-plane families; where native risk scores exist, CORR-3A can consume them. The catalog's "What Elastic ships natively" table records the split.
 
-The integration pattern used by leading teams in 2025-2026:
+**Entity resolution under everything.** Every pattern depends on joining alerts to the right entity. The 9.4 entity store resolves IdP-backed users; it does not stamp a cross-platform key on cloud control-plane, email, or AI-gateway events or type agents and workloads, which is why the catalog joins its own [identity alias lookup](../correlation-rules/identity-resolution-pattern.md) and keeps `canonical_user_id` equal to the entity ID where possible.
 
-1. **UEBA anomalies as risk contributors:** UEBA anomaly scores feed into the risk-based alerting pipeline as risk events. A user whose behavior is anomalous (unusual login time, unusual resource access) receives risk points from UEBA even if no deterministic rule fired. These risk points accumulate alongside rule-generated risk events.
-
-2. **Correlation rules as UEBA context:** When a correlation rule fires, UEBA behavioral context enriches the incident. The analyst sees not just "these 4 rules fired for this user" but also "this user's behavior has been anomalous for 3 days across these dimensions."
-
-3. **Behavioral baselines inform correlation thresholds:** UEBA baselines help tune correlation rule thresholds per entity. A user who normally generates 2 risk events per week should have a lower correlation threshold than an IT admin who legitimately generates 10 risk events per week through normal administrative activity.
-
-### Microsoft Sentinel UEBA Behaviors Layer (2025-2026)
-
-Microsoft Sentinel introduced the UEBA Behaviors layer as a core AI-based capability that fundamentally changes how SOC teams investigate. Key characteristics:
-
-- Provides a unified, contextual view of security activity across diverse data sources.
-- SOC analysts investigate incidents by querying behaviors tied to the entities involved, rather than searching raw logs.
-- Detection engineers build simpler, more explainable rules using normalized, high-fidelity behaviors as building blocks.
-- Enables correlation rules like "new AWS access key creation combined with privilege escalation within a defined time window" to be expressed against behavior objects rather than raw events.
-
-### Splunk UEBA Integration
-
-Splunk UBA (User Behavior Analytics) integrates with Splunk Enterprise Security to:
-- Feed anomaly scores into the risk index alongside rule-generated risk events.
-- Provide peer group analysis -- comparing a user's behavior to similar users.
-- Generate threat models that combine behavioral anomalies with known TTP patterns.
-
-### Cross-Platform UEBA Integration Patterns
-
-Regardless of platform, the integration follows a common architecture:
-
-```
-Raw Events --> Detection Rules --> Risk Events (deterministic)
-Raw Events --> UEBA Engine   --> Anomaly Scores (probabilistic)
-                                        |
-                                        v
-                              Risk Accumulation Layer
-                                        |
-                                        v
-                              Risk Incident Rules / Correlation
-                                        |
-                                        v
-                              Analyst-Facing Incidents
-```
-
-The key design decision is whether UEBA anomalies carry the same weight as rule-generated risk events. Most implementations weight them lower (UEBA anomaly = 5-15 risk points vs. deterministic rule = 20-80 risk points) to prevent behavioral noise from dominating the risk profile.
+**One short comparison.** Splunk risk-based alerting pioneered "risk events never page; risk incident rules over accumulated risk do", which is the same two-layer idea as building blocks plus Tier 3 ([Splunk](https://help.splunk.com/en/splunk-enterprise-security-7/risk-based-alerting/7.3/introduction/how-risk-scores-work-in-splunk-enterprise-security)). The lesson that transfers is the separation of signal from alert, not any product mechanism.
 
 ---
 
-## 6. Building Block Rules and Correlation Layers
+## 5. Machine-speed design
 
-### The Two-Layer Architecture
+The defender-relevant change in agentic offense is tempo and economics, not new techniques ([Agentic Offense for Detection Engineers](agentic-offense-for-detection-engineers.md)). The rules you already have mostly fire; what fails is correlation that is too slow on one end and too short on the other.
 
-Leading detection engineering teams in 2025-2026 structure their rule sets into two distinct layers:
+### Windows: fast and patient at once
 
-**Layer 1: Building Block Rules**
+- **Too slow.** Agentic sessions peaked around 33 alerts per minute (OBSERVED, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). A 10-15 minute schedule over a 4-hour window answers after the operator has moved. Tier 7 runs 1-5 minute schedules over 10-60 minute windows.
+- **Too short.** The CyberStrikeAI operator returned after a 14-day gap, outside any fixed correlation window (OBSERVED, 2026-11-13, Elastic, above); a Cairn actor cluster averaged about 23 hours per project (VENDOR-CLAIM and OBSERVED per Elastic, 2026-11-13, [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex)). CORR-3B scans 30 days and CORR-7F looks for returns; dedup keeps 30-day parent clusters.
 
-Building block rules detect atomic or near-atomic behaviors that are individually too noisy or too low-confidence to generate analyst-facing alerts. They are designed to produce signals, not alerts.
+### Adaptive windows
 
-Characteristics:
-- Low severity (informational or low).
-- High volume expected.
-- Do not appear in the primary alert queue.
-- Write to a signals/risk index rather than the alerts index.
-- Optimized for coverage breadth -- it is acceptable for building blocks to have higher false positive rates because they are not triaged individually.
+A fixed window is a guess about the adversary's clock. An adaptive window is relative to the entity: CORR-7F calls a gap "dormant" when it is at least 72 hours and longer than the source's own earlier activity span, so a source active for five days and silent for three is not a return, while one active for two days and silent for fourteen is. Dedup widens a cluster's window from 4 to 24 hours when a Tier 7 rule fired on the key. Both numbers are hypotheses to re-baseline locally.
 
-**Elastic's implementation:** Building block rules write to the alerts indices but are filtered out of the default Alerts table view. They are visible only when explicitly queried or when they contribute to a correlation rule alert. This allows correlation rules to reference building block alert data without cluttering the analyst experience.
+### Rate and cadence as features
 
-**Splunk's implementation:** Risk rules write risk events to the `risk` index. These risk events are never surfaced as standalone notables. They exist solely as inputs to Risk Incident Rules.
+Count what machines do differently: distinct rules per host per minute (CORR-7A), distinct read APIs per principal per second (CORR-7C, from 56 `DescribeInstanceAttribute` calls in 141 ms in the CyberStrikeAI case), identities per source (CORR-7D), create-and-delete churn of service accounts (CORR-7E), and tool-call rates against an agent's own baseline (CORR-8E). None of these is uniquely agentic -- scanners, CI pipelines, and benign coding agents produce the same shapes -- so each rule documents its benign population and none acts alone.
 
-**Panther's implementation:** Panther supports correlation rules with `MinMatchCount` -- a minimum number of building block rules must match before the correlation rule fires. Building blocks are expressed as Python classes with inheritance and programmatic overrides.
+### Corroboration count
 
-**Layer 2: Correlation Rules**
+Before automation acts, require independent corroboration: several signals that agree, at least one of them a high-fidelity correlation. CORR-8E Layer 2 fires only when a tool-call deviation coincides with an independent alert, and the containment policy in the [reference architecture](../maturity-model/reference-architecture.md) keys on a corroboration count. This follows the reversibility argument: "The central problem is an asymmetry in the cost of being wrong" (Florian Roth, PRACTITIONER-OPINION, 2026-08-12, [Nextron](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/)). Low and medium alerts feed correlation; high-fidelity correlations drive response.
 
-Correlation rules consume building block signals and generate analyst-facing incidents. They implement the actual correlation logic: entity joining, temporal windowing, threshold evaluation, and pattern matching.
+### Latency SLO
 
-Characteristics:
-- Medium to high severity.
-- Low volume (by design -- the correlation reduces noise).
-- Appear in the primary alert queue as incidents.
-- Each correlated incident includes references to all contributing building block signals.
-- Optimized for precision -- correlation rules should have low false positive rates.
+Set an event-to-correlation-alert target per rule and measure it. Every catalog rule states one (equal to its schedule interval; under 2 minutes for the tempo rules). A vendor-cited customer waited about 15 minutes for SIEM alerts against an attack every 8 seconds (VENDOR-CLAIM, sponsor is an NDR vendor, 2026-12-07, [The Hacker News](https://thehackernews.com/2026/12/the-detection-gap-ai-driven-attackers.html)). Ingest delay counts against the SLO; measure event time against ingest time.
 
-### Building Block Design Best Practices
+### Fingerprints expire
 
-1. **One behavior per building block.** Each building block should detect exactly one atomic behavior. "PowerShell execution with encoded command" is a building block. "PowerShell execution with encoded command followed by network connection to external IP" is a correlation rule, not a building block.
-
-2. **Rich metadata on building blocks.** Every building block should carry ATT&CK tactic/technique tags, a risk score (impact and confidence), data source domain classification, and entity field mappings. This metadata is consumed by correlation rules.
-
-3. **Building blocks should be testable independently.** Even though they do not generate analyst alerts, building blocks must be validated for correctness. Panther's approach of expressing building blocks as testable Python classes is a strong pattern.
-
-4. **Version-control building blocks alongside correlation rules.** The building block and the correlation rule that consumes it are a coupled pair. Changes to building block logic can silently break correlation rules. Detection-as-code practices (CI/CD validation, automated testing) should cover both layers.
-
-### Microsoft Sentinel's Multi-Layer Correlation
-
-Microsoft Sentinel implements correlation at multiple layers:
-
-1. **Analytics Rules** (equivalent to building blocks and standalone detections): Scheduled queries that generate alerts.
-2. **Fusion Engine**: ML-based correlation that automatically combines alerts from different analytics rules and data connectors into multi-stage attack incidents. Fusion operates on top of the analytics rule layer and requires no manual correlation rule authoring.
-3. **Incident Grouping**: Configurable rules that group related alerts into incidents based on entity overlap, time proximity, and alert similarity.
-
-The Fusion engine represents a distinct approach: rather than requiring detection engineers to author explicit correlation rules, it uses ML to discover correlations automatically. As of mid-2025, Fusion's functionality is being absorbed into the Microsoft Defender XDR correlation engine, reflecting the broader industry trend of SIEM+XDR convergence.
-
-### Anvilogic Threat Scenarios
-
-Anvilogic takes a visual approach to correlation layer design:
-
-- **Building blocks:** Individual detections, vendor alerts, and intel-enriched signals.
-- **Threat Scenarios:** Drag-and-drop canvas where building blocks are connected into multi-stage scenarios, mapped to ATT&CK tactics, and deployed as correlation rules.
-- **Cross-platform:** Threat Scenarios can consume signals from multiple SIEM backends (Splunk, Sentinel, Snowflake), enabling correlation across data platforms.
+Framework artifacts (intent IDs, echo banners, user agents) are cheap, accurate signals today and gone with the next release; Elastic recommends behavior detections over fingerprints for that reason (VENDOR-CLAIM, 2026-11-13, Elastic, above). Layer a fingerprint rule (CORR-7B) on behavior alerts, never instead of them, and give it a review date.
 
 ---
 
-## 7. Entity-Type Differentiation in Correlation
+## 6. Risk accumulation and decay
 
-### User-Entity Correlation
+Accumulated risk lets low-fidelity signals matter without paging. Decay controls how long a signal stays relevant:
 
-**Join fields:** `user.name`, `user.id`, `user.email`, `actor.alternateId` (Okta), `user_identity.arn` (AWS).
+- **Window-based (no decay):** full weight inside the window, zero outside. Simple and explainable; creates cliff edges.
+- **Step decay:** full weight for a day, then a fraction for the following days. Easy to tune.
+- **Exponential decay:** `score * e^(-lambda * hours)`, set by a half-life. Smooth; harder to explain at review.
 
-**Unique challenges:**
-- Shared/service accounts create false correlations (multiple humans mapping to one user entity).
-- User identity may differ across systems (Okta `john.smith@corp.com` vs. Windows `DOMAIN\jsmith` vs. AWS `arn:aws:iam::123456:user/john.smith`). Identity resolution is a prerequisite -- see the [Domain-Aware Entity Framework](domain-aware-entity-framework.md).
-- Privileged users generate more legitimate activity that overlaps with attacker behavior, requiring higher correlation thresholds.
-
-**Correlation patterns specific to user entities:**
-- Impossible travel: Same user authenticating from geographically distant locations within a time window shorter than travel time.
-- Privilege escalation chains: User requests elevated permissions followed by sensitive API calls.
-- Account takeover sequence: Password reset + MFA change + unusual login location.
-
-### Host-Entity Correlation
-
-**Join fields:** `host.name`, `host.id`, `agent.id`, `observer.hostname`, `source.ip` (when mapped to asset inventory).
-
-**Unique challenges:**
-- DHCP environments: IP addresses change, breaking IP-based correlation over time. Must resolve to a stable host identifier.
-- Ephemeral hosts (containers, serverless): Host entities may exist for seconds or minutes. Correlation windows must account for short host lifetimes.
-- Multi-homed hosts: A single host with multiple network interfaces appears as multiple IP addresses. Correlation must map all interfaces to one host entity.
-
-**Correlation patterns specific to host entities:**
-- Infection chain: Malware download + process execution + persistence mechanism + C2 communication, all on one host.
-- Lateral movement target: Multiple source hosts attempting to connect to the same destination host using different protocols.
-- Data staging: Large file creation + compression + outbound network transfer from one host.
-
-### Network-Entity Correlation
-
-**Join fields:** `source.ip`, `destination.ip`, `source.ip`+`destination.ip`+`destination.port` (network tuple), `dns.question.name`, `url.domain`.
-
-**Unique challenges:**
-- IP addresses are not stable identities (DHCP, NAT, CDN, cloud elastic IPs).
-- Network entities are relationships (source-to-destination) rather than single objects. Correlation must handle directional relationships.
-- Encrypted traffic reduces observable content, limiting the signals available for correlation.
-
-**Correlation patterns specific to network entities:**
-- C2 beaconing: Regular-interval connections from the same source to the same destination, with consistent packet sizes.
-- Scanning followed by exploitation: Port scan from source IP followed by exploit attempt to discovered open ports.
-- DNS-based attack chain: DGA domain resolution + successful connection to resolved IP + data transfer to that IP.
-
-### Cross-Entity Correlation (The Highest Value)
-
-The most powerful correlations join signals across entity types:
-
-- **User + Host:** "This user authenticated anomalously AND this user's primary workstation shows malware indicators." Joins user-entity risk with host-entity risk.
-- **Host + Network:** "This host executed a suspicious process AND this host's IP is communicating with a known C2 domain." Joins host-entity risk with network-entity signals.
-- **User + Host + Network:** "This user's identity was compromised (identity signals) AND the host they logged into shows post-exploitation activity (endpoint signals) AND that host is communicating externally on unusual ports (network signals)." This three-way correlation is the gold standard for high-confidence incident generation.
-
-Cross-entity correlation requires the entity resolution capabilities described in the [Domain-Aware Entity Framework](domain-aware-entity-framework.md) to map between entity types (e.g., mapping a `user.name` to the `host.name` values that user typically authenticates to).
+The catalog uses windows plus day-level rollups (CORR-3B scores sustained 7-day and slow 30-day paths separately) because they are reviewable and testable. Whatever you choose, never decay a closed alert to zero: closure status reduces weight, it does not delete evidence.
 
 ---
 
-## 8. Elastic ES|QL Capabilities for Correlation Rules
+## 7. Deduplication and measuring grouping quality
 
-### ES|QL Overview for Detection Engineering
+Correlation fires overlap by design. The [deduplication spec](../correlation-rules/cross-rule-deduplication.md) defines two deterministic layers -- entity clusters with adaptive windows, and 30-day parent clusters keyed by source, ASN, identity set, intent marker, or campaign -- and sends boundary candidates (same entity after a gap; shared source with different identities) to adjudication instead of auto-merging them.
 
-ES|QL (Elasticsearch Query Language) is Elastic's pipe-based query language that has seen rapid capability expansion in 2025-2026. Key features relevant to correlation rules:
-
-### LOOKUP JOIN (Preview 9.0; GA 9.1)
-
-The LOOKUP JOIN command enables dynamic enrichment within a single piped query, fundamentally simplifying data correlation:
-
-```esql
-FROM logs-endpoint.events.process-*
-| WHERE process.name == "powershell.exe"
-| LOOKUP JOIN threat_intel ON process.hash.sha256
-| WHERE threat_intel.malicious == true
-```
-
-This removes the need for data denormalization or complex client-side joins. For correlation rules, LOOKUP JOIN enables:
-- Merging security logs with employee directory data (user privilege levels, department) at query time.
-- Enriching alerts with threat intelligence data within the detection rule itself.
-- Joining endpoint events with asset inventory for criticality-based scoring.
-
-### Cross-Cluster Search
-
-ES|QL supports querying across geographically distributed Elasticsearch clusters, breaking down silos between security, observability, and operational telemetry workloads. For correlation rules, this means:
-- A single correlation rule can query endpoint data in one cluster and network data in another.
-- Organizations with regional data residency requirements can still run cross-region correlation.
-
-### INLINE STATS (Preview 9.2; GA 9.3)
-
-The INLINE STATS command allows aggregation within a piped query without losing the individual event rows:
-
-```esql
-FROM logs-endpoint.events.process-*
-| WHERE event.category == "process"
-| INLINE STATS alert_count = COUNT(*) BY host.name
-| WHERE alert_count > 5
-```
-
-This enables threshold-based correlation directly in ES|QL queries -- count the number of events per entity and filter to entities exceeding the threshold, while preserving all the individual events for context.
-
-### TS Command (Elasticsearch 9.2)
-
-The TS command provides native time-series analysis capabilities, useful for detecting temporal patterns in alert data (periodicity, trending, burst detection).
-
-### EQL Sequence Queries (Existing, Continued Relevance)
-
-Elastic's Event Query Language (EQL) remains the primary tool for ordered sequence correlation. Key capabilities:
-
-- **`sequence by` with `maxspan`:** Match ordered event sequences on the same entity within a time constraint.
-- **`until` clauses:** Define events that terminate a sequence (e.g., a successful login terminates a brute-force sequence).
-- **Missing event clauses:** Detect the absence of an expected event in a sequence (e.g., process start without a corresponding process end).
-- **Multiple join keys:** Sequence events can share different fields (`by` keyword), enabling correlation on complex entity relationships.
-
-### Resilience Features
-
-- **`allow_partial_results`:** Queries complete even when some shards are temporarily unavailable. For correlation rules running as scheduled detections, this prevents rule failures during rolling upgrades or transient node issues.
-- **Automatic shard-level retry:** ES|QL retries failed shard operations, improving stability for time-critical correlation rules.
-- **Live Query Monitoring (Tech Preview):** API for inspecting currently running queries, useful for debugging slow or stuck correlation rules.
-
-### Elastic Building Block + ES|QL Correlation Pattern
-
-The practical pattern for Elastic correlation rules in 2025-2026:
-
-1. **Building block rules (EQL or KQL):** Individual detection rules marked as building blocks. They write alerts to the `.alerts-security.*` index but are hidden from the default Alerts view.
-2. **Correlation rules (ES|QL):** Scheduled rules that query the alerts index for building block alerts, aggregate by entity, apply thresholds and temporal logic, and generate correlated alerts that appear in the analyst-facing Alerts view.
-
-```esql
-FROM .alerts-security.alerts-default
-| WHERE kibana.alert.building_block_type IS NOT NULL
-| WHERE kibana.alert.risk_score > 20
-| STATS
-    total_risk = SUM(kibana.alert.risk_score),
-    distinct_tactics = COUNT_DISTINCT(threat.tactic.name),
-    alert_count = COUNT(*)
-  BY host.name
-| WHERE total_risk > 100 AND distinct_tactics >= 3
-```
-
-This query finds hosts where building block alerts accumulate enough risk and span enough ATT&CK tactics to warrant a correlated incident.
+Measure grouping like any other detection: a correlation golden set of labeled multi-alert incidents, including at least one agentic session, one phase-separated case with a gap longer than the default window, and decoys (patching on an attacked host, a benign coding agent). Score false merges and over-splits pairwise, for the deterministic layer alone, with AI adjudication, and for the platform's own LLM grouping. Elastic graded Attack Discovery on whether it found 8 seeded intrusions without merging or over-splitting (VENDOR-CLAIM, 2026-08-05, [Elastic Security Labs](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)); the same shape grades a deterministic layer. See the [validation harness](validation-harness.md).
 
 ---
 
-### September 2026 Additions
+## 8. Where AI sits on top
 
-- **ES|QL status as of 9.5 (2026-08-04):** LOOKUP JOIN GA 9.1 (lookup index must use `index.mode: lookup`); INLINE STATS GA 9.3; FORK GA 9.4 (up to eight branches); COMPLETION GA 9.3 (LLM call per row, 100-row cap, `timeout` in 9.5); CHANGE_POINT GA 9.2 with `BY` grouping in 9.5; FROM subqueries preview 9.4 and GA 9.5, which let a correlation rule union a live window over raw events with a precomputed daily rollup in one statement; per-aggregation `WHERE` filters on STATS, which are the documented pattern for conditional aggregation (baseline versus today) used in [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md).
-- **Higher-order rules in the wild.** Elastic published thirty-plus ES|QL "higher-order" rules that run over the alerts index (entity correlation, first-seen rule per entity via `MIN(@timestamp)`, cross-domain joins, observability plus security) and reported them producing 20 to 30 incidents a day (Security Labs, 2026-04-02). That is the shape of Tiers 1, 4, and 6 of the [correlation catalog](../correlation-rules/correlation-rule-catalog.md), from the vendor.
-- **Entity stores moved to query pipelines.** Elastic's 9.4 entity store replaced transform-based extraction with scheduled ES|QL pipelines and `LOOKUP JOIN`, keys IdP-backed users as `user:<email>@<provider>` and endpoint-observed users as `user:<name>@<host.id>@local`, auto-resolves user records sharing `user.email` every five minutes, and excludes shared accounts from the local namespace (Security Labs, 2026-08-24). Sentinel's UEBA added a behaviors layer with structured "who did what to whom" summaries. The entity-resolution prerequisite in this document is now a use case: [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md).
-- **ATT&CK v19 changed the tactic count.** Defense Evasion is now Stealth (TA0005) plus Defense Impairment (TA0112). Kill-chain rules that fire on distinct-tactic counts (catalog Tier 2) count differently after re-tagging; re-baseline thresholds deliberately ([UC-36](../use-cases/rule-content-engineering/36-attack-detection-strategy-remapping.md)).
-- **LLM verdicts inside rules.** COMPLETION lets a higher-order rule ask a model for a verdict and filter on it (Elastic ships prebuilt examples). Treat it as UC-11 executed by the rule engine: same calibration, injection, and cost controls, and it is a triage step, not a correlation step.
+| Layer | Who | What AI does | What AI does not do |
+|---|---|---|---|
+| Correlation | Deterministic rules | Nothing | Join, count, or threshold |
+| Gated model call in a rule | [UC-39](../use-cases/rule-content-engineering/39-llm-in-the-rule.md) | Verdict on a pre-aggregated residual after a deterministic prefilter, with a confidence threshold, logged verdict, eval set, and cost cap | Replace the prefilter, or see raw log fields without injection controls |
+| Cluster narrative and boundary adjudication | [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) | Narrate a cluster, reconstruct an agentic session, adjudicate boundary candidates with cited alert IDs; analyst approves merges | Merge clusters on its own |
+| Triage | [UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md) | Verdict and evidence per cluster, not per fire | Hide alerts from correlation (closures carry the `ai-triage` tag and still count) |
+| Response | [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md) | Recommend; assemble evidence | Trigger containment; a deterministic policy acts on pre-authorized reversible classes |
 
-## Key Takeaways for Detection Engineering Teams
+Elastic now ships model calls inside rules (for example, "LLM-Based Attack Chain Triage by Host" over correlated alerts; OBSERVED, public rule corpus snapshot 2026-12-30, per the security-detections index). Treat those as UC-39 instances: a triage step executed by the rule engine, with the same calibration, prompt-injection, cost, and reproducibility concerns, not a correlation step.
 
-1. **Adopt a two-layer architecture.** Separate building block rules (high coverage, high noise tolerance) from correlation rules (high precision, analyst-facing). This is the consensus best practice across all major platforms.
+---
 
-2. **Start with entity-centric correlation.** User-centric and host-centric correlation deliver the most value with the least complexity. Kill-chain-centric and session-centric correlation are valuable but require more mature ATT&CK tagging and entity resolution.
+## 9. Takeaways
 
-3. **Implement weighted scoring, not just threshold counting.** Raw event counts are a poor proxy for risk. Weight signals by impact, confidence, asset criticality, and user privilege. Splunk's RBA model is the reference architecture, but the principles apply to any platform.
-
-4. **Design temporal windows intentionally.** The choice of correlation window directly affects detection quality. Too short and you miss slow-burn attacks. Too long and you accumulate stale noise. Use multiple windows (24-hour for burst detection, 7-day for progression) and consider decay mechanisms for longer windows.
-
-5. **MITRE ATT&CK tactic diversity is more valuable than technique count.** A correlation rule that fires when an entity spans 3+ distinct ATT&CK tactics is more reliable than one that fires on a raw risk score threshold alone.
-
-6. **UEBA and correlation rules are complementary, not competing.** Feed UEBA anomaly scores into the risk accumulation pipeline alongside deterministic rule signals, but weight them differently.
-
-7. **Entity resolution is the foundation.** Every correlation pattern depends on reliably joining signals to the correct entity. Invest in identity resolution, asset inventory mapping, and cross-domain field normalization before investing in complex correlation logic.
-
-8. **Correlation rules need the same engineering rigor as detection rules.** Version control, automated testing, CI/CD validation, and regular tuning apply to correlation rules. A broken correlation rule can silently suppress high-fidelity incidents.
+1. Build the two-layer architecture: building blocks that never page, correlation rules that do.
+2. Read every alert in the window; down-weight closed alerts, never drop them; exclude your own correlation output.
+3. Key on typed, resolved entities; route non-human identities, never exclude them by name.
+4. Match ATT&CK by ID, never by rule name or tactic display name.
+5. Run fast windows and patient windows; make windows adaptive where the evidence supports it.
+6. Require corroboration before anything automated acts; state and measure a latency SLO.
+7. Use native platform features where they cover the question; keep catalog rules where they add identity, diversity, transparency, or the tempo and agent-plane families.
+8. Put AI on top of deterministic correlation and grade it on false merges against the same golden set.
+9. Treat correlation rules as code: version control, positive and negative tests, re-baselining after ATT&CK or schema changes.
 
 ---
 
 ## References
 
-### Platform Documentation
+- Elastic, [ES|QL LOOKUP JOIN](https://www.elastic.co/blog/esql-lookup-join-elasticsearch); [ES|QL reference](https://www.elastic.co/docs/reference/query-languages/esql); [EQL syntax](https://www.elastic.co/docs/reference/query-languages/eql/eql-syntax)
+- Elastic, [Entity risk scoring](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-risk-scoring); [Entity store](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-store)
+- Elastic Security Labs, [Higher-order detection rules](https://www.elastic.co/security-labs/blog/higher-order-detection-rules) (2026-04-02); [LLM benchmarking for the agentic SOC](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc) (2026-08-05); [CyberStrikeAI intrusion](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion) (2026-11-13); [Agentic offensive frameworks](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex) (2026-11-13); [Agentic attack endpoint telemetry](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection) (2026-12-11)
+- Elastic, [What's new in 9.5](https://www.elastic.co/blog/whats-new-elastic-9-5-0) (2026-08-04)
+- Florian Roth, [Why defensive AI has a harder job than offensive AI](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/) (2026-08-12)
+- [arXiv 2509.12923](https://arxiv.org/html/2509.12923v2) and [Xurrent](https://www.xurrent.com/blog/your-alerts-know-theyre-related-they-still-cant-tell-you-why) on alert grouping limits (2026)
+- Splunk, [How risk scores work](https://help.splunk.com/en/splunk-enterprise-security-7/risk-based-alerting/7.3/introduction/how-risk-scores-work-in-splunk-enterprise-security)
 
-- [Splunk Risk-Based Alerting Guide](https://www.splunk.com/en_us/blog/security/risk-based-alerting-the-new-frontier-for-siem.html)
-- [Splunk RBA: How Risk Scores Work](https://help.splunk.com/en/splunk-enterprise-security-7/risk-based-alerting/7.3/introduction/how-risk-scores-work-in-splunk-enterprise-security)
-- [Splunk Risk Scoring in Enterprise Security](https://help.splunk.com/en/splunk-enterprise-security-8/administer/8.3/risk-based-alerting/risk-scoring-in-splunk-enterprise-security)
-- [Elastic ES|QL Reference](https://www.elastic.co/docs/reference/query-languages/esql)
-- [Elastic EQL Syntax Reference](https://www.elastic.co/docs/reference/query-languages/eql/eql-syntax)
-- [Elastic Detection Engineering Capabilities](https://www.elastic.co/blog/elastic-security-detection-engineering)
-- [Elastic Entity Risk Scoring](https://www.elastic.co/docs/solutions/security/advanced-entity-analytics/entity-risk-scoring)
-- [Elastic ES|QL New Features (2025)](https://www.elastic.co/search-labs/blog/esql-elasticsearch-8-19-9-1)
-- [Elastic Security 9.0: ES|QL Lookup Join](https://www.elastic.co/blog/whats-new-elastic-security-9-0-0)
-- [Microsoft Sentinel Fusion Engine](https://learn.microsoft.com/en-us/azure/sentinel/fusion)
-- [Microsoft Sentinel UEBA](https://learn.microsoft.com/en-us/azure/sentinel/identify-threats-with-entity-behavior-analytics)
-- [Microsoft Sentinel UEBA Behaviors Layer](https://techcommunity.microsoft.com/blog/microsoftsentinelblog/turn-complexity-into-clarity-introducing-the-new-ueba-behaviors-layer-in-microso/4484493)
-- [Panther Correlation Rules Documentation](https://docs.panther.com/detections/rules)
-- [Panther pypanther Framework](https://panther.com/blog/introducing-pypanther-the-future-of-code-driven-detection-and-response)
-- [Anvilogic Correlated Threat Scenarios](https://www.anvilogic.com/correlated-threat-scenarios)
-- [Anvilogic Detection Coverage Maturity](https://www.anvilogic.com/detection-coverage-maturity)
+### Related in this repository
 
-### Industry Research and Analysis
-
-- [Anvilogic 2025 State of Detection Engineering Report](https://www.anvilogic.com/report/2025-state-of-detection-engineering)
-- [Elastic 2025 State of Detection Engineering](https://www.elastic.co/security-labs/state-of-detection-engineering-at-elastic-2025)
-- [Correlation-Based Detection Rules in Cybersecurity (Andrey Pautov)](https://medium.com/@1200km/correlation-based-detection-rules-in-cybersecurity-from-atomic-events-to-behavioral-insight-1b3df31597bb)
-- [Unraveling SIEM Correlation Techniques (Jack Naglieri / Panther)](https://panther.com/blog/unraveling-siem-correlation-techniques)
-- [SIEM Correlation Rules: Fine-Tune Detection Logic at Scale (Cymulate)](https://cymulate.com/cybersecurity-glossary/siem-correlation-rules/)
-- [KillChainGraph: ML Framework for Predicting ATT&CK Techniques (2025)](https://arxiv.org/html/2508.18230v1)
-- [CrowdStrike Correlation Rule Template Discovery](https://www.crowdstrike.com/en-us/blog/boost-soc-detection-content-correlation-rule-template-discovery-dashboard/)
-- [UEBA Complete 2025 Guide (Exabeam)](https://www.exabeam.com/explainers/ueba/what-ueba-stands-for-and-a-5-minute-ueba-primer/)
-
-### Practical Implementation
-
-- **[Correlation Rule Framework](correlation-rule-framework.md)** -- Production-ready ES|QL implementation guide for the patterns described in this document. Designs a 7-rule, 4-tier framework implementing risk-weighted scoring, security domain categorization, kill chain progression detection, lateral movement spread analysis, and multi-entity campaign detection. Start here if you want to build, not just understand.
-
-### Related Concepts in This Repository
-
-- [Domain-Aware Entity Framework](domain-aware-entity-framework.md) -- entity field definitions per domain, essential for correlation join logic.
-- [Signal Quality Scoring](signal-quality-scoring.md) -- scoring model that feeds into correlation rule evaluation, particularly the co-occurrence and cross-domain correlation dimensions.
-- [Detection Confidence Scoring](detection-confidence-scoring.md) -- per-rule confidence scores that inform which building blocks are reliable enough to contribute to correlation.
-- [UC-08: Kill Chain Completeness Analysis](../use-cases/posture-assessment/08-kill-chain-completeness-analysis.md) -- uses kill-chain-centric correlation to identify detection breakpoints.
-- [UC-09: Cross-Domain Detection Coverage](../use-cases/posture-assessment/09-cross-domain-detection-coverage.md) -- evaluates whether cross-domain correlation is feasible based on entity overlap and rule complementarity.
-- [UC-12: Alert Cluster Narrative Synthesis](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) -- synthesizes correlated alert clusters into coherent narratives for analyst consumption.
+- [Correlation rule catalog](../correlation-rules/correlation-rule-catalog.md) -- the rules, conventions, lookups, and build order.
+- [Cross-rule deduplication](../correlation-rules/cross-rule-deduplication.md) and [identity resolution pattern](../correlation-rules/identity-resolution-pattern.md).
+- [Domain-Aware Entity Framework](domain-aware-entity-framework.md) -- which field is "the user" per source.
+- [Signal Quality Scoring](signal-quality-scoring.md) -- rule-level and technique-level signal quality feeding risk weights.
+- [Entity Behavior Profile](entity-behavior-profile.md) -- peer and baseline context, consumed by triage.
+- [Agentic SOC Architecture](agentic-soc-architecture.md) and the [reference architecture](../maturity-model/reference-architecture.md).

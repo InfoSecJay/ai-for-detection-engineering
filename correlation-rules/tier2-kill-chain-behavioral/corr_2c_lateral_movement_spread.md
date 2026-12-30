@@ -5,172 +5,168 @@
 ## Metadata
 
 - **Rule ID:** `CORR-2C`
-- **Tier:** 2 — Kill Chain and Behavioral Correlation
+- **Tier:** 2 -- Kill Chain and Behavioral Correlation (family F3 Chains; DEBMM Tier 2 behavior per the [maturity model](../../maturity-model/README.md))
+- **Status:** unvalidated design -- test before production
 - **Author:** Detection Engineering
-- **Description:** Detect a single user account generating alerts on three or more distinct hosts within a 4-hour window, with additional weighting when alerts include Lateral Movement tactic mappings. This pattern is the hallmark of an attacker moving laterally through the network using compromised credentials.
-- **Join Key(s):** `user.name`
-- **Lookback:** 4 hours
-- **Schedule:** Every 15 minutes
+- **Description:** Detect a single canonical principal generating alerts on three or more distinct hosts within 4 hours, weighted up when alerts carry the Lateral Movement tactic (TA0008). A 7-day low-and-slow variant catches spread of one new host per day.
+- **Join Key(s):** `principal` = `COALESCE(canonical_user_id, user.name)`
+- **Lookback:** 4 hours (main); 7 days (Variant B)
+- **Schedule:** Every 15 minutes (main); every 2 hours (Variant B)
+- **Latency SLO:** event to correlation alert under 15 minutes (main); under 2 hours (Variant B)
 - **Priority:** P2
+- **Rule tags:** `Rule Type: Correlation`, `Correlation Family: F3`
+- **Alert suppression:** on `entity_value` for the lookback (verify ES|QL rule suppression support in your stack version)
 - **Integration:** [alerts](https://www.elastic.co/guide/en/security/current/alerts-ui-manage.html)
 - **Language:** `[ES|QL]`
+- **Absorbed:** none.
+- **Changelog: 2026-12-30** -- 2027 rebuild: Lateral Movement by tactic ID token; canonical principal via identity resolution; name-pattern service-account exclusion replaced by identity-class-aware thresholds; 7-day low-and-slow variant added; reads closed alerts at half weight; excludes correlation output; output contract fields added. Harmonized to the [catalog](../correlation-rule-catalog.md) conventions (unmapped domain fallback, status and latency SLO lines).
 
 ## Query
 
 ```esql
-FROM .internal.alerts-security.alerts-default
+FROM .alerts-security.alerts-*
 | WHERE @timestamp > NOW() - 4 HOURS
-    AND kibana.alert.workflow_status == "open"
     AND user.name IS NOT NULL
     AND host.name IS NOT NULL AND host.name != ""
-    AND NOT user.name IN ("SYSTEM", "Administrator", "LOCAL SERVICE", "NETWORK SERVICE",
-        "DWM-1", "DWM-2", "DWM-3", "UMFD-0", "UMFD-1", "UMFD-2",
-        "DefaultAccount", "Guest", "WDAGUtilityAccount")
-    AND NOT (
-        user.name LIKE "svc-*" OR user.name LIKE "svc_*"
-        OR user.name LIKE "app-*" OR user.name LIKE "sa-*"
-        OR user.name LIKE "*$" OR user.name LIKE "MSOL_*"
-        OR user.name LIKE "HealthMail*" OR user.name LIKE "SM_*"
-    )
+| EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
+       wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
+       tactics = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.tactic.id, "|"), ""), "|"),
+       identity_alias = user.name
+| WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
+| LOOKUP JOIN lookup-identity-alias ON identity_alias
+| EVAL
+    principal = COALESCE(canonical_user_id, identity_alias),
+    identity_class = COALESCE(identity_class,
+        CASE(identity_alias IN ("SYSTEM", "LOCAL SERVICE", "NETWORK SERVICE"), "machine", "unknown"))
+// Built-in machine identities appear on every host by design; they are host-scoped, not spread
+| WHERE identity_class != "machine"
 | EVAL
     severity_weight = CASE(
-        signal.rule.severity == "critical", 25,
-        signal.rule.severity == "high", 15,
-        signal.rule.severity == "medium", 8,
-        signal.rule.severity == "low", 3, 1
+        kibana.alert.severity == "critical", 25,
+        kibana.alert.severity == "high", 15,
+        kibana.alert.severity == "medium", 8,
+        kibana.alert.severity == "low", 3, 1
     ),
     bbr_factor = CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0),
-    alert_risk = ROUND(severity_weight * bbr_factor),
-    has_latmove_tactic = CASE(
-        kibana.alert.rule.threat.tactic.name == "Lateral Movement", 1, 0
-    )
+    is_closed = CASE(kibana.alert.workflow_status == "closed", 1, 0),
+    is_ai_closed = CASE(kibana.alert.workflow_status == "closed" AND wf_tags LIKE "*|ai-triage|*", 1, 0),
+    alert_risk = severity_weight * bbr_factor * CASE(kibana.alert.workflow_status == "closed", 0.5, 1.0),
+    is_latmove = CASE(tactics LIKE "*|TA0008|*", 1, 0)
 | STATS
     Esql.alert_count = COUNT(*),
     Esql.first_seen = MIN(@timestamp),
     Esql.last_seen = MAX(@timestamp),
     Esql.total_risk_score = SUM(alert_risk),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
     Esql.host_count = COUNT_DISTINCT(host.name),
     Esql.host_values = VALUES(host.name),
-    Esql.latmove_alert_count = SUM(has_latmove_tactic),
-    Esql.tactic_count = COUNT_DISTINCT(kibana.alert.rule.threat.tactic.name),
-    Esql.tactic_values = VALUES(kibana.alert.rule.threat.tactic.name),
-    Esql.technique_values = VALUES(kibana.alert.rule.threat.technique.name),
-    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.name),
+    Esql.latmove_alert_count = SUM(is_latmove),
+    Esql.tactic_ids = VALUES(kibana.alert.rule.threat.tactic.id),
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.rule_id),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
     Esql.rule_names = VALUES(kibana.alert.rule.name),
-    Esql.domain_count = COUNT_DISTINCT(
-        CASE(
-            event.dataset LIKE "endpoint*" OR event.dataset LIKE "sentinelone*"
-                OR event.dataset LIKE "windows*" OR event.dataset LIKE "sysmon*", "endpoint",
-            event.dataset LIKE "okta*" OR event.dataset LIKE "azure_ad*"
-                OR event.dataset LIKE "entra*", "identity",
-            event.dataset LIKE "aws*" OR event.dataset LIKE "gcp*"
-                OR event.dataset LIKE "azure*", "cloud",
-            event.dataset LIKE "panw*" OR event.dataset LIKE "fortinet*", "network_fw",
-            event.dataset LIKE "extrahop*" OR event.dataset LIKE "zeek*", "network_ndr",
-            COALESCE(labels.technology, event.module, "unknown")
-        )
-    ),
-    Esql.ip_values = VALUES(related.ip)
-  BY user.name
-// --- Optional: LOOKUP JOIN for asset criticality enrichment ---
-// If lookup-critical-assets is available, enrich risk with criticality weighting.
-// If not available, remove this block — the rule still functions without enrichment.
-| RENAME user.name AS entity_name
-| LOOKUP JOIN lookup-critical-assets ON entity_name
-| RENAME entity_name AS user.name
-| EVAL
-    criticality_multiplier = CASE(
-        asset.criticality == "critical", 1.5,
-        asset.criticality == "high", 1.2,
-        1.0
-    ),
-    Esql.total_risk_score = ROUND(Esql.total_risk_score * criticality_multiplier),
-    Esql.asset_criticality = COALESCE(asset.criticality, "standard")
-// --- End optional LOOKUP JOIN block ---
+    Esql.identity_class = VALUES(identity_class),
+    Esql.aliases = VALUES(identity_alias),
+    Esql.alert_ids = VALUES(kibana.alert.uuid)
+  BY principal
 | WHERE Esql.host_count >= 3
 | EVAL
-    Esql.risk_score = ROUND(Esql.total_risk_score * (Esql.host_count / 2)),
+    entity_type = "user",
+    entity_value = principal,
+    Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49),
+    Esql.risk_score = ROUND(Esql.total_risk_score * TO_DOUBLE(Esql.host_count) / 2.0),
     Esql.correlation_severity = CASE(
-        Esql.host_count >= 5, "critical",
-        Esql.host_count >= 3 AND Esql.latmove_alert_count >= 1, "high",
-        Esql.host_count >= 3, "medium",
+        Esql.host_count >= 5 AND Esql.latmove_alert_count >= 1, "critical",
+        Esql.host_count >= 5, "high",
+        Esql.latmove_alert_count >= 1, "high",
         "medium"
     ),
     Esql.description = CONCAT(
-        "User ", user.name,
-        " | Lateral Movement Spread",
-        " | ", TO_STRING(Esql.host_count), " distinct hosts",
-        " | Risk Score: ", TO_STRING(Esql.risk_score),
+        "Principal ", principal, " [", MV_CONCAT(Esql.identity_class, ","), "]",
+        " | ", TO_STRING(Esql.host_count), " hosts",
         " | Lateral Movement alerts: ", TO_STRING(Esql.latmove_alert_count),
-        " | ", TO_STRING(Esql.unique_rules), " rules",
-        " | ", TO_STRING(Esql.alert_count), " total alerts",
-        " | Window: ", TO_STRING(Esql.first_seen), " to ", TO_STRING(Esql.last_seen)
+        " | Risk: ", TO_STRING(Esql.risk_score),
+        " | ", TO_STRING(Esql.ai_closed_count), " closed by triage agent"
     )
 | SORT Esql.risk_score DESC
 | LIMIT 50
 ```
 
+### Variant B: 7-day low-and-slow spread
+
+Same prelude with `NOW() - 7 DAYS`, plus a day bucket, to catch one new host per day:
+
+```esql
+// ... prelude as above with NOW() - 7 DAYS ...
+| EVAL alert_day = DATE_TRUNC(1 day, @timestamp)
+| STATS
+    Esql.host_count = COUNT_DISTINCT(host.name),
+    Esql.active_days = COUNT_DISTINCT(alert_day),
+    Esql.latmove_alert_count = SUM(is_latmove),
+    Esql.total_risk_score = SUM(alert_risk),
+    Esql.unique_rules = COUNT_DISTINCT(kibana.alert.rule.rule_id),
+    Esql.rule_ids = VALUES(kibana.alert.rule.rule_id),
+    Esql.technique_ids = VALUES(kibana.alert.rule.threat.technique.id),
+    Esql.closed_count = SUM(is_closed),
+    Esql.ai_closed_count = SUM(is_ai_closed),
+    Esql.first_seen = MIN(@timestamp),
+    Esql.last_seen = MAX(@timestamp),
+    Esql.alert_ids = VALUES(kibana.alert.uuid)
+  BY principal
+| WHERE Esql.host_count >= 4 AND Esql.active_days >= 3 AND Esql.latmove_alert_count >= 1
+| EVAL entity_type = "user", entity_value = principal, Esql.alert_ids = MV_SLICE(Esql.alert_ids, 0, 49)
+```
+
+Requiring a Lateral Movement alert keeps the 7-day variant from firing on every busy administrator.
+
 ## Strategy
 
-Alerts are grouped by `user.name`. The query counts distinct `host.name` values per user. Users with alerts spanning 3+ hosts pass filtering. Alerts tagged with the "Lateral Movement" tactic receive additional weighting. The risk score is amplified by `host_count / 2` — a user touching 6 hosts gets a 3x multiplier. The host count threshold of 3 balances detection sensitivity against the false positive rate from users who routinely access multiple systems. An optional LOOKUP JOIN against `lookup-critical-assets` applies a criticality multiplier to amplify risk for high-value assets. Remove this block if the lookup is unavailable.
+Counts distinct hosts per canonical principal. Identity resolution matters here: a hop that logs `jsmith` on one host and `CORP\jsmith` on the next was two principals in 2026. Built-in machine identities are dropped because they exist on every host; service and workload accounts are kept, since credential reuse across hosts through a service account is a classic path, and their class is shown so the analyst can judge.
+
+### 2027 conventions applied
+
+Closed alerts count at half weight with `Esql.ai_closed_count`; `Rule Type: Correlation` alerts excluded; TA0008 as an exact tactic-ID token; rule IDs for diversity; output contract fields.
 
 ## Severity Logic
 
-```
-CASE(
-    Esql.host_count >= 5, "critical",
-    Esql.host_count >= 3 AND Esql.latmove_alert_count >= 1, "high",
-    Esql.host_count >= 3, "medium",
-    "medium"
-)
-```
-
 | Condition | Severity |
 |-----------|----------|
-| User alerts on 5+ distinct hosts | Critical |
-| User alerts on 3+ hosts with at least one Lateral Movement tactic alert | High |
-| User alerts on 3+ hosts without Lateral Movement tactic | Medium |
+| 5+ hosts with a Lateral Movement alert | Critical |
+| 5+ hosts, or 3+ hosts with a Lateral Movement alert | High |
+| 3+ hosts | Medium |
 
 ## Notes
 
 - **Blind Spots:**
-  - Lateral movement using different accounts per hop (e.g., pass-the-hash to a different local admin on each system) — this rule tracks a single `user.name` across hosts
-  - Slow-and-low movement exceeding the 4-hour lookback window — an attacker moving to one new host per day will not trigger
-  - Hosts missing `host.name` field (pure network detections without endpoint context)
-  - Service accounts excluded — use CORR-1H for service account lateral spread
-
+  - A different account per hop (pass-the-hash to a different local admin each time): use host-centric CORR-1B and Tier 7 burst rules.
+  - Hosts without `host.name` on network-only alerts.
 - **False Positives:**
-  - **IT deployment tools**: SCCM, Intune, Ansible pushing software updates to many hosts as the same user. Mitigation: exclude deployment accounts or raise `host_count` threshold for known deployment users.
-  - **Patch management systems**: Vulnerability scanners and patching tools running as a single account across many hosts. Mitigation: register in `lookup-service-accounts`.
-  - **Helpdesk support**: Remote support staff connecting to multiple workstations. Mitigation: create a helpdesk user group exclusion.
-
+  - Deployment and patching accounts touching many hosts: give them `expected_host_scope` on the identity record and raise the host threshold for that class, rather than excluding them.
+  - Helpdesk remote support: group membership on the identity record; raise the threshold, do not exclude.
 - **Tuning:**
-  1. `host_count` threshold (default: 3) — increase to 5 for environments with high legitimate lateral activity (e.g., IT departments)
-  2. Lookback window (default: 4h) — extend to 8h for slow lateral movement campaigns
-  3. Add a time-gap filter: exclude users who had alerts on the same hosts in the previous 24h (repeat baseline activity)
-  4. Risk multiplier (default: `host_count / 2`) — reduce to `host_count / 3` if risk inflation is excessive
-  5. Consider an additional hash-based variant (CORR-1E already covers cross-host hash spread)
+  1. `host_count` (default 3 main, 4 Variant B).
+  2. Variant B `active_days` (default 3).
 
 ## Data Requirements
 
-- **Index**: `.internal.alerts-security.alerts-default`
-- **Required fields**: `user.name`, `host.name`, `@timestamp`, `signal.rule.severity`, `kibana.alert.workflow_status`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.name`, `kibana.alert.rule.threat.tactic.name`, `event.dataset`, `related.ip`
-- **Minimum volume**: 3+ alerts on 3+ distinct hosts for same `user.name` within 4h
+- **Index**: `.alerts-security.alerts-*` (Elastic 9.x)
+- **Required fields**: `@timestamp`, `user.name`, `host.name`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.rule.threat.tactic.id`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.uuid`
+- **Performance**: Variant B reads 7 days of alerts; run it every 2 hours, not every 15 minutes.
 
 ## Dependencies
 
-- No required lookup indices
-- **Optional**: `lookup-critical-assets` — applies criticality multiplier to risk scores. If unavailable, remove the LOOKUP JOIN block from the query.
-- Complementary: CORR-1E (process hash spread) catches lateral movement via binary propagation; CORR-2C catches it via credential reuse
+- **Strongly recommended**: `lookup-identity-alias` ([identity resolution pattern](../identity-resolution-pattern.md)).
 
 ## Validation
 
-Red team scenario:
-1. Using the same compromised credentials, execute a suspicious binary (e.g., PsExec, SharpHound) on 4 different hosts within a 2-hour window
-2. Each execution should trigger at least one detection rule (Execution or Lateral Movement tactic)
+Unvalidated design -- test before production.
 
-Expected result: User appears with `Esql.host_count = 4`, `Esql.latmove_alert_count >= 1`, severity = high, risk score = `SUM(alert_risk) * 2`.
+1. With one test credential, run a remote-execution tool against 4 hosts in 2 hours so each host raises an alert, at least one tagged TA0008. Expect host_count 4, severity high.
+2. Variant B: one host per day for 4 days with one TA0008 alert. Expect a Variant B alert.
+3. Negative: `SYSTEM` alerts on 10 hosts must not fire.
 
 ## Elastic Comparison
 
-Elastic does not ship a user-centric lateral movement spread correlation rule. The "Lateral Movement Detection Alert" rules are individual technique-level detections (PsExec, RDP, WMI), not cross-host aggregations. CORR-2C aggregates across hosts to detect the pattern of spread regardless of which lateral movement technique is used.
+Elastic ships technique-level lateral movement rules (remote services, remote execution) but no cross-host spread aggregation per principal.
