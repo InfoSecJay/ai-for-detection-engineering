@@ -53,7 +53,7 @@ Plus ~$5 for the second-pass portfolio synthesis (consumes per-batch outputs as 
 ## Known Limitations
 
 - Metric computation is **out of scope** — this example assumes the SIEM has produced the metric payload; the AI does not query the SIEM directly
-- No auto-tuning loop — recommendations are presented to a DE for triage; coupling to UC-03 (disposition-driven tuning) is a separate workflow
+- No auto-tuning loop -- recommendations are presented to a DE for triage; coupling to UC-03 (disposition-driven tuning) is a separate workflow
 - Portfolio synthesis (pass 2) assumes ≤300 rule observations fit in context; larger portfolios need hierarchical batching
 
 ## What This Example Does Not Cover
