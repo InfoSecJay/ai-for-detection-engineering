@@ -20,8 +20,11 @@ wins on anything repo-specific.
 - ASCII only in new and edited text. No em dashes, smart quotes, ellipses,
   arrows, or emoji. Use `--` for a dash. Older files predate this rule; do
   not churn them for punctuation alone.
-- Vendor-agnostic framing. Elastic, Splunk, and Sentinel are illustrations,
-  never requirements. Write "for example, in Elastic ...".
+- Elastic is the reference SIEM for examples (ES|QL, EQL, Kibana, Elastic
+  Security features); the EDR is always generic (no EDR product names in
+  examples). Logic must stay portable: Elastic is an illustration, never a
+  requirement. Write "for example, in Elastic ...". Mark ES|QL features newer
+  than 9.1 "verify against release notes".
 - Honest boundary. Every use case carries "Prerequisites (What Your
   SIEM/SOAR Should Already Handle)" and "Where AI Adds Value". If the AI
   contribution cannot be separated from the deterministic foundation, it is
@@ -29,17 +32,24 @@ wins on anything repo-specific.
 - Evidence. Every external claim carries a source link and a date. Vendor
   numbers are labelled as claims. Threat facts are marked observed (incident
   cited) or predicted (forecast).
-- Use case docs follow `use-cases/TEMPLATE.md`. Numbering is global and
-  never reused. Categories: alert-analysis, posture-assessment,
+- Use case docs follow `use-cases/TEMPLATE.md`, including the Maturity
+  Placement section (DEBMM tier, A0-A4 delegation ceiling). Numbering is
+  global and never reused; retired numbers are listed in the mapping table in
+  `use-cases/README.md`. Categories: alert-analysis, posture-assessment,
   ai-assisted-triage, rule-content-engineering, strategic.
+- `maturity-model/README.md` (the AI-Extended DEBMM) is the spine. New or
+  changed content must agree with it.
 
 ## Layout
 
 - `use-cases/<category>/NN-slug.md` -- authored use cases. The index lives
   in both `README.md` and `use-cases/README.md`; keep them in sync.
+- `maturity-model/` -- the 2027 maturity model, reference architecture,
+  roadmap, and self-assessment.
 - `concepts/` -- shared frameworks referenced by several use cases.
-- `correlation-rules/` -- 55-rule ES|QL catalog (Tier 1-6) plus patterns.
-- `prerequisites/` -- five pillars of an AI-ready SOC.
+- `correlation-rules/` -- ES|QL correlation catalog (Tier 1-8, including
+  agentic tempo and agent plane) plus patterns.
+- `prerequisites/` -- six pillars of an AI-ready SOC.
 - `docs/` -- operations docs, research reviews, threat priorities.
 - `references/` -- reading list, vendor landscape, tools and projects.
 - `examples/` -- prompts, golden sets, eval scaffolding per use case.

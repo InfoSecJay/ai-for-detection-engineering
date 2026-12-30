@@ -22,7 +22,7 @@ This repo's credibility depends on drawing a clear line between what is an AI pr
 
 ### Be Vendor-Agnostic
 
-Use cases, concepts, and frameworks should apply regardless of SIEM/SOAR platform. Where concrete examples help, reference Elastic, Splunk, or Microsoft Sentinel as illustrative implementations — not requirements.
+Use cases, concepts, and frameworks should apply regardless of SIEM/SOAR platform. Elastic is the reference SIEM for concrete examples (ES|QL, EQL, Elastic Security features) and the EDR is always generic; Elastic is an illustration, not a requirement, so keep the logic portable.
 
 ### Be Industry-Generic
 
@@ -52,7 +52,7 @@ Every external claim carries a source link and a date. Vendor numbers are labell
 
 ## Use Case Numbering
 
-Use cases are numbered sequentially (UC-01 through UC-36 as of September 2026). If adding a new use case, use the next available number, add it to the appropriate category directory, and add its row to both `README.md` and `use-cases/README.md`. Run the relative-link check before opening a pull request.
+Use cases are numbered globally and numbers are never reused (UC-01 through UC-39 as of December 2026; retired numbers are listed in the mapping table in `use-cases/README.md`). If adding a new use case, use the next unused number (40 onward), include the template's Maturity Placement section, add it to the appropriate category directory, and add its row to both `README.md` and `use-cases/README.md`. Run the relative-link check before opening a pull request.
 
 ## Code of Conduct
 
