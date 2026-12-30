@@ -1,4 +1,4 @@
-# UC-26: Continuous Detection Validation (Atomic Test CI Loop)
+# UC-26: Continuous Detection Validation
 
 ## Category
 
@@ -6,82 +6,97 @@ Rule Content Engineering
 
 ## Summary
 
-Closes the long-standing "did the rule actually fire?" gap by orchestrating real attack execution against detection content on a continuous basis. For each detection rule, AI selects appropriate Atomic Red Team / Caldera / Stratus / custom tests, schedules execution against a test environment, evaluates whether the rule fired with the expected severity and entities, and produces a coverage report with remediation suggestions for non-firing rules. Distinguishes from UC-23 (synthetic test data — generated logs without execution) by orchestrating real attack execution and observing the full ingest-to-alert pipeline.
+AI made rules cheap to write; it did not make them cheap to trust. This use case is the program's evidence that each rule fires on the behavior it claims, does not fire on the benign activity next to it, and keeps doing both after parsers, exceptions, and the EDR change. It combines four evidence layers in one pipeline: per-PR emulation with unique run markers, replay against historical production data, synthetic events for what cannot be emulated, and scheduled regression across the whole catalog. AI maps rules to tests from a pinned catalog, generates permutations and synthetic sequences, and diagnoses failures. Execution stays deterministic, isolated, and opt-in.
+
+## Maturity Placement
+
+| Field | Value |
+|---|---|
+| DEBMM tier and behavior | Tier 2 -- Testing and validation (internal). Tier 3 -- Triaging false negatives and external validation (FN fixtures, purple-team results, scheduled regression) |
+| AI delegation ceiling (2027) | A3 Act within guardrails for test execution in an isolated environment from a pinned catalog; A2 Propose for everything that changes a rule, a test catalog, or a pipeline. See the [maturity model](../../maturity-model/README.md#axis-2----ai-delegation-level-how-much-of-a-behavior-ai-performs) |
+| Promotion evidence | To A2: test-to-rule mapping covers 80% or more of the catalog; CI gate on every PR touching detections; run markers found in results. To A3: technique selection restricted to a pinned catalog, execution confined to an isolated environment, 60 days without an execution outside scope ([Roadmap](../../maturity-model/roadmap.md)) |
+| Demotion trigger | Any execution outside the isolated environment; synthetic or emulated events confused with real attacks in production analytics; the gate repeatedly blocks legitimate changes; the validation agent edits pipeline or forwarder configuration |
+| Commodity check | Breach and attack simulation platforms and vendor rule-test frameworks exist. Remaining to build: the mapping from your rules to a pinned catalog, run-marker plumbing into your SIEM, production-sourced benign sets, correlation-rule fixtures, and failure diagnosis tied to your change history |
 
 ## Problem Statement
 
-The most common detection-engineering myth is that a rule's existence implies its function. In reality:
+A rule's existence is not evidence that it works. Rules fail because the data source is not ingested in that environment, a parser change dropped a field, an exception grew to swallow the detection, the EDR changed event shape, the rule fires with the wrong entities or severity, or a trivial variant bypasses it. Each failure is silent until an incident exposes it.
 
-- A rule may fail because the data source isn't ingested in the test environment
-- A rule may fail because a parser change silently dropped a field
-- A rule may fail because a tuning exclusion grew to swallow the entire detection surface
-- A rule may fail because the upstream EDR was changed and now reports events differently
-- A rule may fire but with wrong severity, wrong entities, or wrong tactic mapping
-- A rule may fire on the simulated attack but be silently bypassed by trivial variants the simulator doesn't model
+Three 2026 changes make this the bottleneck of an AI-era program:
 
-Continuous detection validation is the discipline of running real attacks against your detection stack on a schedule — daily, weekly, or per-deploy — and measuring fire rates, severities, entity completeness, and time-to-detect. It is the only way to know, with evidence, whether your rule library functions as advertised.
+- **Generation outran validation.** LLM-generated Sigma reached high syntax validity but low exclusion parity (reported 95.9% vs 8.9%) (OBSERVED research, 2025, [CTID SigmaGen](https://ctid.mitre.org/events/apac-2025/07%20-%20SigmaGen.pdf)). Every AI-authored rule from [UC-19](19-detection-rule-generation.md), every tuning change from [UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md), and every compensating detection from [UC-37](37-exposure-window-compensating-detection.md) needs a test before it ships.
+- **Variants are cheap.** Agents rebuild payloads until they evade (OBSERVED, vendor-reported, 2026-09, [Anthropic](https://www.anthropic.com/threat-intelligence-report-september-2026)). Rules should be permutation-tested because LLMs make variants cheap (VENDOR-CLAIM, 2026-07-09, [Intezer](https://intezer.com/blog/detection-engineering-in-ai-era)).
+- **The attacks that matter are correlations.** Agentic intrusions surface as many low and medium alerts across hosts, identities, and accounts, with multi-day gaps (OBSERVED, 2026-11-13 and 2026-12-11, see [Agentic Offense for Detection Engineers](../../concepts/agentic-offense-for-detection-engineers.md)). Per-rule emulation does not test whether the correlation layer groups them.
 
-The deterministic part — *executing* an Atomic Red Team test, *querying* the SIEM for the resulting alert, *recording* fire/no-fire — is straightforward orchestration. The AI-shaped parts are: (a) selecting which tests apply to a given rule (test-to-rule mapping at scale across thousands of tests and rules), (b) generating new tests for rules that lack coverage, (c) reasoning about *why* a rule failed (data missing? parser broken? exception too broad? evasion?), and (d) producing remediation work orders that are specific enough for a DE to act on.
+The deterministic part (executing a test, querying the SIEM, recording pass or fail) is orchestration. The AI-shaped parts are choosing which catalog test exercises a given rule, generating variants and synthetic sequences that a static library does not hold, and explaining why a rule failed in terms a detection engineer can act on.
 
 ## Prerequisites (What Your SIEM/SOAR Should Already Handle)
 
-- **A safe, isolated test environment** that mirrors production telemetry pipelines. Hosts with EDR enabled, identity provider with test accounts, network with the same logging path. The environment must be safe to attack — no production data, no production credentials, no impact on production systems.
-- **Atomic test execution infrastructure.** Atomic Red Team (PowerShell + invoke-atomicredteam), Caldera, Stratus Red Team for cloud, custom emulation tools. Orchestrated via CI runner (GitHub Actions, GitLab CI, Jenkins) or dedicated runners (Sliver, Mythic for command-and-control simulation).
-- **SIEM API access for alert queries.** After executing a test, the validation pipeline queries the SIEM for matching alerts — by rule ID, by host, by time window. Standard SIEM API capability.
-- **Test-to-rule mapping inventory.** A database mapping each Atomic test to the rule(s) it should trigger. This starts as manual mapping; UC-26 grows it via AI.
-- **Detection rule corpus accessible programmatically.** Same prerequisite as UC-17, UC-19, UC-24.
-- **Telemetry latency baseline.** Know how long it takes for a real event to traverse ingest → parse → enrich → match. Validation must wait the appropriate window before declaring no-fire.
+- **Detection-as-code with CI.** Rules in version control, schema validation, and a query-parses check on every change ([Pillar 2](../../prerequisites/02-process-maturity.md)). Without this there is no PR to attach a test result to.
+- **An isolated test environment** on the production telemetry path: hosts with the same EDR and policy, a lab identity tenant, a separate cloud account, the same ingest pipelines. No production data or credentials. Reset between runs.
+- **A pinned test catalog.** A versioned fork of Atomic Red Team, Stratus Red Team, Caldera abilities, and your own emulation scripts. Nothing outside it runs.
+- **Run-marker plumbing.** Every execution carries a unique run ID in a field the SIEM indexes (command line, file name, user agent, resource tag), and validation traffic is tagged at ingest so [UC-01](../alert-analysis/01-detection-performance-analytics.md) portfolio metrics can exclude it.
+- **SIEM query access for the validator** with a read-only key.
+- **A telemetry latency baseline** per data source (event to alert), so "no fire" is declared only after the right wait ([Pillar 1, section 1.2](../../prerequisites/01-data-foundations.md#12-time-event-time-ingest-time-and-the-latency-slo)).
+- **A historical data window** in a replayable tier, for benign replay and audit-mode runs.
+- **Rule metadata**: ATT&CK technique IDs, data sources, criticality, and rule type (query, EQL sequence, threshold, new terms, ML, ES|QL), because the rule type decides which evidence layer applies.
 
 ## Where AI Adds Value
 
-### 1. Test-to-Rule Mapping at Scale
+### 1. Catalog-restricted test selection
 
-Atomic Red Team has 1,000+ tests across 200+ ATT&CK techniques. Detection rule libraries have thousands of rules across the same techniques. The N×M mapping is intractable to maintain by hand. The AI reads each rule's logic and each test's procedure, scores semantic match, and produces:
+For each rule changed in a PR, the AI reads the rule and proposes a test **from the pinned catalog only**, with a confidence band. It may not invent a test or pick from outside the catalog, and it returns nothing when it is unsure; "no mapping" becomes a coverage finding, not a guess. This is the published pattern: an LLM maps the changed rule to a technique from a pinned Stratus Red Team fork, Threatest executes in an isolated cloud account, a unique ID per run is searched for in SIEM results, and a bot posts pass or fail on the PR. Results are advisory; anomaly, new-value, and correlation rules are skipped; only PR-touched rules are tested (VENDOR-CLAIM, 2026-10-15, [1Password](https://1password.com/blog/ai-driven-adversary-emulation)). The same pattern appears in a SANS white paper pairing LLM logic conversion with Atomic Red Team simulation (VENDOR-CLAIM, 2025-11, [SANS](https://www.sans.org/white-papers/building-scalable-detection-code-pipelines-agentic-validation-refinement/)).
 
-- **Coverage matrix**: which rules should fire for which tests, ranked by confidence
-- **Coverage gaps**: techniques where Atomic tests exist but no rules map (or vice versa)
-- **Redundancy**: rules that should detect the same test (defense-in-depth or unintended duplication)
+When the catalog is exposed to an agent as tools, execution stays behind an explicit opt-in: the Atomic Red Team MCP server exposes 1,500+ tests and requires `ART_EXECUTION_ENABLED=true` to run any of them (STANDARD/VENDOR, date not confirmed, [Zscaler](https://www.zscaler.com/blogs/cybersecurity-best-practices/ai-security-testing)). Leave it off in the authoring agent; enable it only in the isolated runner.
 
-### 2. Test Synthesis for Rule Gaps
+### 2. Permutation testing
 
-Some rules have no Atomic equivalent. The AI proposes new test specifications: command sequences, expected log signatures, MITRE technique mappings, target environments. Output is a test specification (PowerShell script for Atomic Red Team format, Caldera ability YAML, Stratus configuration) that a human reviews and adds to the test library.
+For a rule that passes its canonical test, the AI proposes variants that probe the rule's scope: renamed binary, alternative tool for the same capability, argument reordering and casing, encoding, COM or API path instead of the CLI, a different parent. Each variant is labelled with the expected outcome (should fire, or known gap) and a one-line rationale. Variants that can be executed are added to the catalog after review; the rest become synthetic events (section 3). Focus on critical rules and rules keyed on a tool name, since those decay fastest.
 
-### 3. Failure Diagnosis (Why Didn't the Rule Fire?)
+### 3. Synthetic events for what cannot be emulated
 
-When a test runs and the expected rule doesn't fire, the AI receives:
-- The test execution log (what commands ran, what files were created, what network traffic was sent)
-- The SIEM query results around the test window (what alerts *did* fire)
-- The expected rule's query
-- The rule's recent change history and exception list
-- Telemetry inventory for the data sources the rule depends on
+Some behaviors cannot be run safely or cheaply: domain-controller credential theft, destructive actions, a 16-day multi-account cloud intrusion, a 33-alerts-per-minute host burst. The AI generates schema-compliant ECS events or alert sequences for them:
 
-It produces a diagnosis: data source not ingested, parser dropped field X, exception list now matches the test, query semantically broken by recent change, evasion. The diagnosis is structured and references specific evidence — not a guess.
+- **Logic and scope tests** for a single rule: positives across procedure variants, plus evasion variants labelled `expected_detection: false` so gaps are recorded.
+- **Correlation sequences**: chronologically coherent events and alerts sharing entity values, for correlation tiers that per-PR emulation cannot reach. Include agentic-tempo shapes: bursts of 2-25 seconds, many identities from one source, millisecond-scale API calls, and a return after a multi-day gap (OBSERVED shapes, 2026-11-13, [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex); 2026-12-11, [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). These feed the correlation golden set in the [Validation Harness](../../concepts/validation-harness.md#correlation-golden-set).
 
-### 4. Remediation Work Order Generation
+Synthetic data validates logic and field matching. It does not prove the environment produces those fields when the attack happens; only emulation does.
 
-Given the diagnosis, the AI generates a remediation work order: tune the exception list, restore the parser, ingest the missing data source, retire-and-rewrite the rule, accept-the-gap with rationale. Pairs with [UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md) and feeds the detection-engineering backlog.
+### 4. Failure diagnosis
 
-### 5. Adversarial Test Variant Generation
+When a mapped test does not produce the expected alert, the AI receives the execution log, the alerts that did fire around the run marker, the rule query, the rule's recent commits and exception changes, and field-population health for the data sources involved. It returns a structured diagnosis with cited evidence: data source not ingested, field missing or renamed (hand-off to [UC-27](27-log-source-onboarding.md)), exception now matches the test, logic broken by a recent change, or evasion. Diagnosis is read-only. Keep the agent diagnose-only for pipeline problems: fixing ingest or forwarder configuration is a change to production and belongs to a human-approved UC-27 change, not to the validation agent.
 
-A rule that fires on `Atomic Test #1 — Mimikatz Lsadump` may be bypassed by trivial variants — different process name, syscall-based dumper, hash-only credential access. The AI generates variant tests that exercise the rule's evasion surface, then reports rules that detect the canonical test but miss the variants. This is the "Continuous Detection Validation" framing in 2026: validation that includes evasion, not just canonical detection.
+### 5. FN triage into fixtures (Tier 3)
+
+Post-incident misses, purple-team findings, and external validation results are turned into test fixtures. The AI drafts the fixture (catalog test, variant, or synthetic sequence) and the expected outcome from the incident write-up; a detection engineer approves it. This is how false-negative triage closes the loop into content.
+
+What AI does not do here: run anything outside the catalog, decide that a failing rule is acceptable, or generate the benign set (section below).
+
+## The benign side
+
+Synthetic false-positive events are the weakest evidence in this pipeline. A rule validated only against synthetic benign traffic has not earned its false-positive rate. In order of strength:
+
+1. **Replay against historical production data in audit mode.** Run the candidate rule over the last 14-30 days and count what it would have alerted. Validate detections in audit mode against historical logs before relying on them (PRACTITIONER-OPINION, 2026-09-21, [NCSC](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically)).
+2. **Production-sourced benign fixtures**: known-benign events captured from the environment, including **benign coding-agent activity**, because legitimate agents trip credential-access and execution rules (OBSERVED, vendor telemetry, 2026-06, [Sophos](https://www.sophos.com/blog/2607_agents_vs_telemetry)); see [UC-25](25-ai-agent-mcp-detection.md).
+3. **Synthetic benign events**, only to probe a specific over-match trap (substring on a process name, an unanchored path).
 
 ## AI Approach
 
-**Pipeline: orchestration + LLM mapping + LLM diagnosis + LLM variant generation.**
+| Stage | Who | Detail |
+|---|---|---|
+| Trigger | Deterministic | PR touching a rule, exception, or pipeline; nightly and weekly schedules |
+| Test selection | LLM, constrained | Rule to catalog test, confidence band, abstain when unsure |
+| Execution | Deterministic, A3 | Isolated runner, opt-in execution flag, unique run marker per run |
+| Wait | Deterministic | Per-source latency window |
+| Assertion | Deterministic | Run marker search; expected rule fired; entities and severity as expected; no unexpected rules fired |
+| Benign replay | Deterministic | Candidate rule over historical data; alert count and top entities |
+| Synthetic and permutation tests | LLM generates, deterministic validates | Schema validation of every generated event; injected into a staging data stream |
+| Diagnosis | LLM | Structured, cited, read-only |
+| Reporting | Deterministic, LLM narrative | PR comment, weekly portfolio view |
 
-1. **Mapping pass (LLM)** — Embed rule queries and Atomic test procedures into shared vector space. LLM judges semantic match and produces test-to-rule mapping with confidence.
+**Scheduled regression (Tier 3).** Per-PR testing only re-tests rules that changed. Parser upgrades, EDR updates, and exception growth break untouched rules, so run the full mapped catalog on a schedule, tiered by rule criticality (critical rules nightly, others weekly), because full runs queue at scale.
 
-2. **Test scheduler (deterministic)** — For each rule, schedule its mapped tests at appropriate cadence (daily for critical, weekly for medium, per-deploy on rule change).
-
-3. **Test executor (deterministic)** — Run the test in the isolated environment. Capture execution log.
-
-4. **Validation pass (deterministic)** — Wait for telemetry latency window. Query SIEM for alerts matching expected rule. Record fire/no-fire/wrong-severity/wrong-entities.
-
-5. **Diagnosis pass (LLM)** — For each failure, LLM produces structured diagnosis with citations.
-
-6. **Variant generation (LLM, periodic)** — For high-criticality rules, generate evasion variants. Re-run validation with variants.
-
-7. **Reporting (deterministic + LLM)** — Coverage dashboard (deterministic). Per-rule narrative on validation status (LLM, similar to UC-01 portfolio narrative).
+**Limits by rule type.** Query and EQL sequence rules suit per-PR emulation. Threshold, new-terms, ML anomaly, and correlation rules are hard to emulate: test them with synthetic sequences, replayed alert sequences, and the correlation golden set, and say so in the rule's test metadata.
 
 ## Data Requirements
 
@@ -89,166 +104,153 @@ A rule that fires on `Atomic Test #1 — Mimikatz Lsadump` may be bypassed by tr
 
 | Input | Format | Key Fields Used |
 |---|---|---|
-| Detection rule corpus | Platform-native | Rule body, name, MITRE tags, severity, data source |
-| Atomic Red Team test library | YAML | Test name, technique ID, executor, command, prerequisites, cleanup |
-| Caldera ability library | YAML | Ability ID, technique, command, payload |
-| Stratus Red Team techniques | Go module | Technique ID, attack, detonate, revert |
-| Test-to-rule mapping | YAML/JSON (grown by AI, validated by human) | `test_id`, `expected_rules[]`, `confidence`, `verified_by_human` |
-| Test execution environment manifest | YAML | Hosts available, EDR deployed, identity test accounts, network path |
-| SIEM alert index | Platform-native | Standard alert schema |
-| Rule change history | Git log on detection-as-code repo | Commit history per rule, exception list changes |
-| Data source ingest health | Pipeline metrics | Per-source ingest rate, parser error rate |
+| Detection rules | Elastic TOML or Sigma YAML in the detection repo | Query, rule type, `threat` technique IDs, data sources, severity, criticality |
+| Pinned test catalog | Atomic Red Team YAML, Stratus Red Team, Caldera abilities, custom scripts | Test ID, technique ID, platform, executor, cleanup |
+| Test-to-rule mapping | YAML in the repo | `rule_id`, `test_id`, `confidence`, `verified_by`, `expected_outcome` |
+| Alerts index | Elastic alert schema | `kibana.alert.rule.rule_id`, `host.id`, `user.name`, run-marker fields |
+| Rule change history | Git log | Commits and exception changes per rule |
+| Field-population health | Data quality monitors | Per-source, per-field non-null rate |
+| Incident and purple-team findings | Case records, reports | Missed technique, procedure, timestamps |
+
+> **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema. See [data-requirements/](../../data-requirements/) for field references.
 
 ### Outputs
+
+**Run-marker assertion**, for example in Elastic (ES|QL over the alerts index). The run marker is a full token embedded in the test's command line:
+
+```esql
+FROM .alerts-security.alerts-*
+| WHERE @timestamp > NOW() - 30 minutes
+  AND process.command_line LIKE "*cdv-run-7f3c91*"
+| STATS hits = COUNT(*), hosts = VALUES(host.name)
+    BY kibana.alert.rule.rule_id, kibana.alert.rule.name
+```
+
+The expected rule absent from the result is a failing test; any other rule present is a scope finding to review.
+
+**Benign replay** (audit mode) for a candidate rule, run before merge. Example: a candidate rule for an AI CLI started with a permission-bypass flag, matched as a full token after a space:
+
+```esql
+FROM logs-endpoint.events.process-*
+| WHERE @timestamp > NOW() - 30 days
+  AND event.type == "start"
+  AND process.command_line RLIKE ".*[ ](--dangerously-skip-permissions|--yolo)([ ].*)?"
+| STATS would_alert = COUNT(*), hosts = COUNT_DISTINCT(host.id),
+        parents = VALUES(process.parent.name)
+    BY user.name
+| SORT would_alert DESC
+| LIMIT 50
+```
+
+**PR comment** (advisory):
+
+```text
+Detection validation -- PR 412 -- rule 3b2f...e1 "AI CLI with permission-bypass flag"
+Emulation : PASS  test cat-T1059-ai-cli-02, run cdv-run-7f3c91, alert in 41 s, entities host.id user.name
+Variants  : 3 of 4 PASS; FAIL "flag passed via config file, not CLI" -> known gap, documented in rule
+Replay    : 30 days, 112 would-alert events, 9 hosts, all interactive shells of sanctioned developers
+            -> scope finding: rule should require a non-interactive parent (see UC-25)
+Unexpected: none
+Mapping   : confidence high (catalog test chosen by model, verified by reviewer on 2026-12-02)
+```
 
 **Per-rule validation record:**
 
 ```json
 {
-  "rule_id": "siem-rule-00421",
-  "rule_name": "Suspicious PowerShell Encoded Command",
-  "validation_window": {"start": "2026-04-15T00:00:00Z", "end": "2026-04-22T00:00:00Z"},
-  "tests_executed": [
-    {
-      "test_id": "atomic-T1059.001-001",
-      "test_name": "Run Encoded PowerShell Command",
-      "executions": 7,
-      "fires": 7,
-      "expected_severity": "medium",
-      "observed_severity": "medium",
-      "expected_entities": ["host.name", "user.name", "process.command_line"],
-      "observed_entities": ["host.name", "user.name", "process.command_line"],
-      "median_time_to_detect_seconds": 45,
-      "status": "PASS"
-    },
-    {
-      "test_id": "atomic-T1059.001-013-variant-syscall-loader",
-      "test_name": "PowerShell Encoded Command via Direct Syscall Loader",
-      "executions": 7,
-      "fires": 0,
-      "status": "FAIL",
-      "diagnosis": {
-        "category": "evasion",
-        "reasoning": "The variant uses a custom EXE loader that executes encoded PowerShell via direct syscalls without spawning powershell.exe. The rule's primary condition `process.name: powershell.exe` is bypassed. The encoded payload exists in the loader's command-line args but the process.name match fails.",
-        "evidence": [
-          {"claim": "rule requires process.name == powershell.exe",
-           "source": "rule_query",
-           "excerpt": "process.name:\"powershell.exe\" AND process.command_line:(*-enc* OR *-EncodedCommand*)"},
-          {"claim": "test variant uses custom loader",
-           "source": "test_specification",
-           "excerpt": "loader.exe -enc <base64>"}
-        ],
-        "remediation_work_order": {
-          "type": "rule_enhancement",
-          "title": "Detect encoded PowerShell loaded via non-powershell.exe processes",
-          "approach": "Add a secondary detection that matches encoded command-line patterns regardless of process name, scoped to non-system processes with -enc/-EncodedCommand flags.",
-          "estimated_effort": "1-2 days",
-          "priority": "medium"
-        }
-      }
-    }
-  ],
-  "coverage_summary": {
-    "tests_passed": 1,
-    "tests_failed_evasion": 1,
-    "tests_failed_data_gap": 0,
-    "tests_failed_parser": 0,
-    "tests_failed_rule_logic": 0
-  }
+  "rule_id": "3b2f9c1e-0d4a-4b7e-8f21-6a5c9e0d71e1",
+  "rule_type": "query",
+  "last_validated": "2026-12-29T02:14:00Z",
+  "evidence": {
+    "emulation": {"test_id": "cat-T1059-ai-cli-02", "status": "pass", "time_to_alert_s": 41},
+    "variants": {"run": 4, "pass": 3, "known_gaps": ["flag set in config file"]},
+    "replay": {"days": 30, "would_alert": 112, "status": "scope_finding"},
+    "synthetic": {"run": 6, "pass": 6}
+  },
+  "diagnosis": null,
+  "open_work_orders": ["narrow to non-interactive parents"]
 }
 ```
 
-**Validation dashboard (portfolio-level):**
+**Failure diagnosis** (example):
 
+```json
+{
+  "rule_id": "a91d0c55-7e2b-4c3f-9b8a-1f6e2d4c8b90",
+  "test_id": "cat-T1003.001-lsass-03",
+  "status": "fail",
+  "category": "field_missing",
+  "evidence": [
+    {"claim": "rule matches on process.command_line", "source": "rule_query"},
+    {"claim": "process.command_line non-null rate for the EDR data stream fell from 99% to 0% on 2026-12-18", "source": "field_health"},
+    {"claim": "EDR integration upgraded on 2026-12-18", "source": "change_log"}
+  ],
+  "work_order": {"owner": "UC-27 field drift", "action": "restore field mapping or update rule"}
+}
 ```
-=============================================================================
-DETECTION VALIDATION REPORT — Week of 2026-04-15 to 2026-04-22
-=============================================================================
 
-Rules in scope:                    1,847
-Rules with at least one test:      1,612 (87.3%)
-Rules with no test coverage:         235 (12.7%)  ← gap
-
-Tests executed (with variants):    14,221
-Tests passed:                      11,089 (78.0%)
-Tests failed:                       3,132 (22.0%)
-
-Failure breakdown:
-  ├─ Evasion (variant bypassed rule):       1,887 (60.3% of failures)
-  ├─ Data source gap:                         741 (23.7%)
-  ├─ Parser regression:                       312 (10.0%)
-  ├─ Rule logic broken:                       128 ( 4.1%)
-  ├─ Exception list too broad:                 64 ( 2.0%)
-
-Top 10 critical-severity rules failing validation:
-  1. T1003.001 LSASS Memory — 4 of 6 variants bypassed
-  2. T1078.004 Cloud Account Abuse — data source gap (CloudTrail not in test env)
-  ...
-
-Work orders generated:                       412
-  Auto-applied (low-risk):                    87
-  Queued for review:                         325
-```
+Portfolio numbers in any dashboard built on these records are your own; this document publishes none.
 
 ## Implementation Notes
 
-- **Isolation is non-negotiable.** Atomic tests execute real attacker behavior. A test that escapes the isolation environment is a self-inflicted incident. Use dedicated VLAN, dedicated test accounts, dedicated EDR instance, no production data, no production cred. Reset between runs.
-- **Telemetry latency tolerance must be tuned.** A rule may fire 30 seconds after the test in one environment and 5 minutes in another. The validation pipeline must wait the longer window. Calibrate per data source.
-- **Test mapping accuracy is gradient, not binary.** A test may be a perfect, partial, or tangential match for a rule. The AI's mapping confidence should drive how the result is interpreted. Low-confidence mappings need human verification before becoming fixtures.
-- **Generate variant tests sparingly.** A rule with 1 canonical test passing is fine. A rule with 1 canonical + 5 variants where the variants always pass adds little. Focus variant generation on critical-severity rules and rules with known evasion vectors.
-- **Diagnosis quality depends on input completeness.** Without the rule change history and ingest health data, the AI cannot distinguish "rule logic broken" from "parser regression." Bring all signals into the diagnosis prompt.
-- **Wire into CI on rule changes.** Every rule modification should re-run its mapped tests before merge. This is the most valuable trigger — catch regressions at the source.
-- **Don't auto-apply remediation work orders for critical rules.** AI-generated tuning suggestions can quietly disable detection. Critical-severity rule changes require human review, always.
+- **Isolation is non-negotiable.** Emulation runs real attacker behavior. A test that escapes the lab is a self-inflicted incident. Separate network, identities, cloud account, and EDR policy; reset between runs.
+- **Simulate the telemetry, do not run malware.** Copy the binary, write the registry key, issue the API call in a lab tenant. Live samples are not needed to prove a rule fires.
+- **Pin and review the catalog.** Catalog changes are code changes with review. The model chooses from the catalog; it never edits it.
+- **Use obviously synthetic entities** in generated events (`WS-TEST-42`, `test_user@corp.example`) and write them to a dedicated staging data stream so they cannot be mistaken for real events.
+- **Validate generated events deterministically.** Every field must exist in the target ECS version; event codes and parent-child relationships must be plausible; timestamps must respect causality.
+- **Verify PoCs before using them as positives.** After one 2026 disclosure GTIG saw hundreds of non-functional LLM-generated PoCs (OBSERVED, 2026-11-16, [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/agentic-threat-activity-crosses-a-significant-threshold)). A rule validated against a fake PoC is untested; this matters most for [UC-37](37-exposure-window-compensating-detection.md).
+- **Randomize schedules** and keep human-led red teaming on top, so the automated runs are not a predictable blind spot.
+- **Store the prompt, model, and catalog version** with every generated test and mapping, so results can be reproduced.
 
 ## Dependencies
 
-- **Prerequisite — Pillar 1 (Data Foundations)**: Test environment must replicate production telemetry pipelines.
-- **Prerequisite — Pillar 4 (Technology Stack)**: CI infrastructure capable of running attack simulations.
-- **Prerequisite — Pillar 5 (Metrics & Feedback)**: Validation results must route to detection-engineering backlog as work orders.
-- [UC-23: Synthetic Detection Testing Data Generation](23-synthetic-detection-testing-data.md) — UC-23 generates logs synthetically; UC-26 orchestrates real execution. Complementary, not redundant.
-- [UC-03: Automated Rule Tuning Recommendations](../alert-analysis/03-automated-rule-tuning-recommendations.md) — Diagnosis-driven remediation pairs with tuning recommendations.
-- [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — A rule that's silent in production AND failing validation has a different problem than a rule that's silent in production but passing validation.
+- [Pillar 2: Process Maturity](../../prerequisites/02-process-maturity.md) -- detection-as-code and CI
+- [Pillar 5: Metrics and Feedback](../../prerequisites/05-metrics-and-feedback.md) -- validation results routed to the backlog; FN triage
+- [Validation Harness](../../concepts/validation-harness.md#detection-validation-emulation-with-run-markers) -- run-marker pattern, correlation golden set, regression gates
+- [UC-27: Log Source Onboarding and Field Drift](27-log-source-onboarding.md) -- field-health data used in diagnosis
 
 ## Complexity Assessment
 
 | Dimension | Rating | Notes |
 |---|---|---|
-| Data engineering | High | Requires test execution environment, telemetry parity with production, mapping inventory, change history, ingest health. Significant up-front investment. |
-| AI/ML complexity | Medium | Mapping (embedding + LLM) is tractable. Diagnosis prompting is more nuanced — must reason across rule, test, and environmental data. |
-| Integration effort | High | Touches detection-as-code repo, CI pipelines, attack simulation tools, SIEM, ticketing. Multi-team. |
-| Overall | **High** | The single most operationally impactful capability in this catalog — and proportionally the heaviest to build. |
+| Data engineering | High | Isolated environment on the production telemetry path, run-marker plumbing, replay tier, staging data stream |
+| AI/ML complexity | Medium | Constrained mapping, generation with schema validation, and cited diagnosis; no training |
+| Integration effort | High | Detection repo, CI, emulation tooling, SIEM, case management |
+| Overall | **High** | The environment and plumbing dominate; the AI steps are modest once they exist |
 
 ## Real-World Considerations
 
-- **Validation environments lag production.** A new SaaS app gets ingested into production on day 1 and into the test environment on day 47. Until parity is achieved, validation results have asterisks. Acknowledge this explicitly in reporting; don't pretend the test environment is production.
-- **Atomic Red Team coverage is uneven.** Endpoint techniques are well-covered. Cloud techniques (handled by Stratus) are growing. Identity / SaaS techniques are sparse. Network and OT techniques have very thin libraries. Coverage gaps in the test corpus are worth tracking explicitly.
-- **Validation telemetry can pollute production analytics.** UC-01 portfolio metrics will see unusual spikes from validation runs. Tag validation traffic at ingest (via dedicated account/host/source IP) and exclude from production analytics.
-- **Continuous validation changes the threat model.** Once an attacker knows you validate continuously, they can theoretically time activity around validation runs. Mitigate by randomizing validation schedules and including out-of-band human-led red team on top of automated validation.
-- **Detection coverage isn't binary, even after validation.** A passing validation says "the rule fires on this specific test in this specific environment." It does not say "the rule will catch every attacker who attempts this technique." Treat continuous validation as a tripwire for regressions, not a guarantee of detection.
-- **Vendor capabilities exist.** AttackIQ, Picus, Cymulate, SafeBreach offer breach-and-attack simulation; SANS SEC598 productizes the agentic CDV pattern; Skyhawk and others are pushing autonomous red team. AiStrike's "Continuous Detection Engineering" framing at RSAC 2026 productized this loop. LimaCharlie's daily MDR pipeline runs the same pattern. For most environments, vendor-native is faster; this use case applies for environments needing customization or self-hosted.
-
-**September 2026 update.** Atomic Red Team and Caldera are now reachable as MCP tools (an Atomic server with execution disabled unless explicitly enabled; a Caldera server with hashed payload allow-lists), which lets the test-selection step of this use case run in the same agent loop as drafting ([UC-34](34-corpus-grounded-detection-engineering.md)). Two operating rules from public practice: simulate the telemetry the rule keys on rather than running samples (copy the binary, write the key, issue the API call in a lab tenant), and keep the validation agent diagnose-only for pipeline problems after a July 2026 post-mortem in which the agent edited forwarder configuration unprompted. The benign side matters as much as the atomic side: a rule validated only against synthetic benign traffic has not earned its false-positive rate.
+- **Test environments lag production.** A source onboarded in production on day 1 may reach the lab weeks later. Report which rules ran against which data parity; do not present lab results as production truth.
+- **Catalog coverage is uneven.** Endpoint techniques are well covered, cloud is growing, identity and SaaS are thin. Track catalog gaps as findings.
+- **A pass is a tripwire, not a guarantee.** A passing test says the rule fired on this procedure in this environment. It says nothing about the variant you did not try.
+- **Gate friction is real.** If the gate blocks legitimate changes repeatedly, engineers route around it. Tier test depth by rule criticality and keep emulation advisory until mapping accuracy is measured.
+- **Measure the AI step.** Track mapping accuracy (reviewer-verified picks), abstention rate, and diagnosis accuracy against the eventual root cause. These numbers are what promote the use case.
+- **Vendor platforms exist.** Breach and attack simulation products and productized "continuous detection engineering" loops are available; see the [Vendor Landscape](../../references/vendor-landscape.md). Self-built is justified when you need the run-marker gate in your own detection-as-code pipeline.
 
 ## Related Use Cases
 
-- [UC-23: Synthetic Detection Testing Data Generation](23-synthetic-detection-testing-data.md) — Synthetic logs (without execution) for testing parsing-side logic; UC-26 is real-execution-side
-- [UC-03: Automated Rule Tuning Recommendations](../alert-analysis/03-automated-rule-tuning-recommendations.md) — Validation failures often produce tuning work orders
-- [UC-04: Detection Drift Monitoring](../alert-analysis/04-detection-drift-monitoring.md) — Validation distinguishes "rule silent because no attacks" from "rule silent because broken"
-- [UC-06: MITRE ATT&CK Posture Scoring](../posture-assessment/06-mitre-attack-posture-scoring.md) — Validation results feed posture scoring (a passing-validation rule scores higher than an unvalidated rule)
-- [UC-19: Detection Rule Generation](19-detection-rule-generation.md) — Generated rules should be validated before deployment
-- [UC-34: Corpus-Grounded Detection Engineering via MCP](34-corpus-grounded-detection-engineering.md) -- emulation catalogs as allow-listed tools in the authoring loop.
+- [UC-01: Detection Portfolio Health and Drift](../alert-analysis/01-detection-performance-analytics.md) -- a silent rule that also fails validation has a different problem than a silent rule that passes
+- [UC-03: Disposition-Driven Rule Tuning](../alert-analysis/03-automated-rule-tuning-recommendations.md) -- every tuning change, including A3 exclusion classes, passes the regression gate
+- [UC-06: Detection Coverage Confidence](../posture-assessment/06-mitre-attack-posture-scoring.md) -- validated rules score higher than unvalidated ones
+- [UC-12: Correlated Incident and Agentic Session Reconstruction](../ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) -- consumes the correlation golden set
+- [UC-18: Detection Review Gate for AI-Era Content](18-rule-quality-assessment.md) -- review and validation are both required before merge
+- [UC-19: Grounded Detection Authoring](19-detection-rule-generation.md) -- every drafted rule arrives with a mapped test
+- [UC-25: AI Agent, MCP, and Coding-Agent Activity Detection](25-ai-agent-mcp-detection.md) -- benign coding-agent fixtures and hijacked-agent replays
+- [UC-37: Exposure-Window Compensating Detection](37-exposure-window-compensating-detection.md) -- verified PoCs as positive tests
 
 ## References
 
-- Red Canary, [Atomic Red Team](https://github.com/redcanaryco/atomic-red-team) — The canonical test library
-- MITRE, [CALDERA](https://github.com/mitre/caldera) — Adversary emulation platform
-- DataDog, [Stratus Red Team](https://github.com/DataDog/stratus-red-team) — Cloud-native attack simulation
-- SANS, [SEC598: AI and Security Automation for Red, Blue, Purple Teams](https://www.sans.org/cyber-security-courses/ai-security-automation) — Continuous detection engineering pedagogy
-- SANS, ["Always-On Purple Team / Detection CI/CD" webcast](https://www.sans.org/webcasts/always-purple-team-automated-ci-cd-detection-engineering)
-- AttackIQ, [Continuous Security Validation](https://www.attackiq.com/) — Commercial BAS reference
-- Picus Security, [Security Validation Platform](https://www.picussecurity.com/) — Commercial BAS reference
-- Cymulate, [Continuous Security Validation](https://cymulate.com/) — Commercial BAS reference
-- AiStrike, [Continuous Detection Engineering at RSAC 2026](https://ai-techpark.com/aistrike-launches-continuous-detection-engineering-at-rsa-2026/) — Productized framing
-- LimaCharlie, [Agentic MDR Pipeline](https://limacharlie.io/blog/agentic-mdr-pipeline-detection-engineering-at-scale) — Reference implementation of daily auto-validation
-- Skyhawk Security, [Autonomous Red Team with Agentic AI](https://www.globenewswire.com/news-release/2025/12/02/3197994/0/en/Skyhawk-Security-Strengthens-Autonomous-Red-Team-with-Agentic-AI-Enabling-Continuous-Security-Control-Validation.html)
-- arXiv, [CTI-REALM: Detection Rule Generation Benchmark](https://www.microsoft.com/en-us/research/publication/cti-realm-benchmark-to-evaluate-agent-performance-on-security-detection-rule-generation-capabilities/) — Methodology applies to validation eval
+- 1Password, [AI-driven adversary emulation in detection CI](https://1password.com/blog/ai-driven-adversary-emulation) (VENDOR-CLAIM, 2026-10-15)
+- Zscaler, [AI security testing with the Atomic Red Team MCP server](https://www.zscaler.com/blogs/cybersecurity-best-practices/ai-security-testing) (STANDARD/VENDOR, date not confirmed)
+- SANS, [Building scalable detection code pipelines with agentic validation](https://www.sans.org/white-papers/building-scalable-detection-code-pipelines-agentic-validation-refinement/) (VENDOR-CLAIM, 2025-11)
+- UK NCSC, [One does not simply defend agentically](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically) -- audit-mode validation (PRACTITIONER-OPINION, 2026-09-21)
+- Intezer, [Detection engineering in the AI era](https://intezer.com/blog/detection-engineering-in-ai-era) -- permutation testing (VENDOR-CLAIM, 2026-07-09)
+- MITRE CTID, [SigmaGen](https://ctid.mitre.org/events/apac-2025/07%20-%20SigmaGen.pdf) -- syntax validity vs exclusion parity (OBSERVED research, 2025)
+- Elastic Security Labs, [Agentic attack endpoint telemetry](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection) (OBSERVED, 2026-12-11)
+- Elastic Security Labs, [Agentic offensive frameworks detection](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex) (VENDOR-CLAIM, 2026-11-13)
+- Sophos X-Ops, [Agents vs telemetry](https://www.sophos.com/blog/2607_agents_vs_telemetry) (OBSERVED, vendor telemetry, 2026-06)
+- Red Canary, [Atomic Red Team](https://github.com/redcanaryco/atomic-red-team); DataDog, [Stratus Red Team](https://github.com/DataDog/stratus-red-team); MITRE, [Caldera](https://github.com/mitre/caldera); Elastic, [detection-rules RTA](https://github.com/elastic/detection-rules/tree/main/rta)
+
+## Changelog
+
+- 2026-12-30: Rewritten for the 2027 maturity model; absorbed former UC-23 (Synthetic Detection Testing Data). Retitled from "Continuous Detection Validation (Atomic Test CI Loop)". Adopted catalog-restricted test selection with run markers (1Password pattern) and opt-in execution (Atomic Red Team MCP) as the default; added benign replay in audit mode ahead of synthetic false-positive events, permutation testing, agentic-tempo correlation sequences, scheduled regression, limits by rule type, and FN triage into fixtures. Replaced unlabelled portfolio numbers and the "auto-applied work orders" figure; converted examples to Elastic ES|QL; removed vendor press-release references to the vendor landscape.

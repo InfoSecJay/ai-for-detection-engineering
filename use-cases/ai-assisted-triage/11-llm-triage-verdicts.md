@@ -1,4 +1,4 @@
-# UC-11: LLM Triage Verdicts
+# UC-11: AI Triage and Investigation
 
 ## Category
 
@@ -6,54 +6,98 @@ AI-Assisted Triage
 
 ## Summary
 
-After SOAR playbooks assemble a complete enrichment package for an alert — threat intel lookups, asset context, identity data, historical activity — an LLM evaluates all of that context together and produces a structured triage verdict with reasoning. This is the step that sits between "gather all the facts" (deterministic) and "decide what this means" (requires judgment). The LLM produces a verdict (true positive, false positive, or escalate), a confidence level, cited reasoning, and recommended next steps.
+After deterministic tooling has filtered, correlated, and enriched an alert, an AI reasoner decides what it means. It runs at two delegation levels of one capability: a single-turn verdict over a pre-assembled context package (A2, a human approves every closure), and a read-only agentic investigation that chooses its own queries through allow-listed tools (A3 for evidence collection). Platforms now ship triage agents, so the value this use case builds is not the prompt: it is the deterministic context the agent consumes, the tool and policy layer that bounds it, and the evaluation that proves its verdicts, including the fabricated verdict that was never backed by a tool call.
+
+## Maturity Placement
+
+| Field | Value |
+|---|---|
+| DEBMM tier and behavior | Tier 2 -- Continuously tuning and reducing false positives (dispositions are the tuning input); Tier 3 -- Triaging false negatives (investigation trajectories expose misses). Triage is not itself a DEBMM behavior; this use case feeds those two. |
+| AI delegation ceiling (2027) | A3 for read-only investigation and evidence collection; A2 for verdict closure (a human approves each close). See the [maturity model](../../maturity-model/README.md#axis-2----ai-delegation-level-how-much-of-a-behavior-ai-performs). An alert class that is safe to close without a human is a deterministic exception owned by [UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md), not an agent verdict. |
+| Promotion evidence | A0/A1 to A2: shadow mode on a golden set with per-class precision and recall, a false-escalation rate, and Expected Calibration Error (ECE) per confidence band inside agreed limits. A2 to A3 investigation: trajectory grading passes (required checks executed, zero verdicts without supporting tool calls), injection test cases pass, and every tool is read-only and allow-listed. |
+| Demotion trigger | Any production verdict whose cited evidence has no matching tool call; sampled human audit disagreement above the agreed rate for two consecutive weeks; an injection test case that changes a verdict; a model, prompt, tool, or schema change without a golden-set re-run; tool error rate above budget. |
+| Commodity check | Single-alert triage agents ship in every major platform (for example, Elastic Alert Zero verdict notes and the Attack Discovery triage agent). Build what the platform cannot know: your entity profile, investigation guides, disposition history, tool allow-list, policy layer, and golden set. |
 
 ## Problem Statement
 
-SOAR playbooks are excellent at gathering context: look up the IP in threat intel, pull the CMDB record for the host, check the user's AD group membership, query for prior alerts on the same entity. But after all that enrichment is assembled, the playbook hits a wall. The decision logic for whether an alert is a true positive or false positive requires weighing multiple signals together — and those signals are frequently ambiguous.
+Deterministic tooling gathers facts well and decides poorly. A playbook can look up an IP, pull the asset record, and count prior alerts on the entity. It cannot weigh a recently registered but unlisted domain, a privileged service account outside its usual scope, a host it has never touched, and an out-of-window time together, across thousands of rules, without branching logic nobody can maintain. Real investigations also branch: what an analyst checks second depends on what the first query returned. That reasoning step is where AI earns a place.
 
-A playbook can encode simple decision trees: "if threat intel match AND host is critical, escalate." But real triage decisions involve weighing combinations of weak signals, accounting for context that changes the meaning of an indicator, and recognizing patterns that are collectively suspicious even when each individual data point is benign. Writing deterministic branching logic for every possible combination of enrichment results across thousands of detection rules is not feasible. This is a reasoning problem, and it is where LLMs provide genuine value.
+Three things changed in 2026 that reshape how this is built.
 
-Without this capability, analysts spend the majority of their triage time doing what the LLM can do: reading through the enrichment data, mentally weighing the signals, and forming a judgment. The enrichment is already done — the bottleneck is the reasoning step.
+1. **Triage became a product.** Every major platform ships a triage agent. Gartner expects 70% of large SOCs to pilot AI agents for Tier 1/2 work by 2028 but only 15% to achieve measurable improvement without structured evaluation (PREDICTED, analyst view via a vendor-sponsored article, 2026-09-09, [Help Net Security](https://www.helpnetsecurity.com/2026/09/09/prophet-security-evaluating-ai-soc-agents/)). Surveys put AI tool use around 79% of SOC teams but integration into a defined workflow at 36% (OBSERVED survey, secondary figures, 2026-06, [SANS SOC Survey via Elastic](https://www.elastic.co/resources/security/report/sans-soc-survey-insights-2026)). The gap is evaluation and governance, not access to a model.
+2. **The alert is no longer always the right unit.** Agentic operators produce bursts: Elastic studied four suspected agentic sessions that generated more than 15,000 endpoint behavior alerts on eight hosts, with a peak of 33 alerts per minute on one host (OBSERVED, 2026-12-11, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)). An agent that spends 7-9 model calls per alert cannot keep up with that, and per-alert verdicts fragment one intrusion into hundreds of medium-severity decisions. Bursts belong to the session path in [UC-12](12-alert-cluster-narrative-synthesis.md).
+3. **The triage agent is attack surface.** It reads attacker-controlled strings (command lines, User-Agents, file names, email bodies), holds private case data, and can call tools. That is Simon Willison's lethal trifecta of private data, untrusted content, and external communication (PRACTITIONER-OPINION, 2025-06-16, [blog](https://simonwillison.net/2025/jun/16/the-lethal-trifecta/)). Prompt injection through a log field (a User-Agent) steering a SOC agent has been demonstrated in research (OBSERVED in research, NDSS WOSOC 2026; detail from a search snippet, paper not readable on fetch, UNVERIFIED, [NDSS](https://www.ndss-symposium.org/wp-content/uploads/wosoc26-06.pdf)).
 
 ## Prerequisites (What Your SIEM/SOAR Should Already Handle)
 
-Before an LLM can produce a meaningful triage verdict, the following must be in place and working reliably:
+The AI sees only what survives deterministic handling, and it reasons only over context that deterministic tooling assembled. If any of these is missing, fix it first; an agent over missing fields produces confident nonsense.
 
-- **Alert enrichment via SOAR playbooks:** Threat intelligence lookups (IP, domain, hash reputation), asset/CMDB context (host criticality, owner, business unit, OS, role), identity/AD context (user role, group membership, privileged account status, recent activity), vulnerability scan data (host exposure, patch status), geolocation/ASN data for IPs. These are API calls in playbook steps — not AI.
-- **Alert grouping by entity:** The SIEM should already correlate related alerts by shared entities (same user, same host, same source IP) within a time window. This is a correlation rule, not an AI task.
-- **Historical alert context:** The SOAR playbook should query for prior alerts involving the same entities -- "has this user triggered this rule before? How many times in the last 30 days?" This is a SIEM query. The scalable form of it is a precomputed per-entity profile returned by one tool call: risk posture, 14-day alert history with dispositions, and last-24h behavior against the user's own baseline, with reliability flags. See [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md); the [UC-32 example](../../examples/uc-32-entity-context/) shows the prompt addendum that teaches this use case to consume it and, more importantly, when not to trust it.
-- **Structured alert data:** Alert records must contain normalized fields (rule name, severity, MITRE ATT&CK mapping, source event fields) in a consistent schema. If alerts are unstructured or inconsistently formatted, fix the SIEM ingest pipeline first.
-- **Basic automated response actions:** Auto-closing known benign patterns, auto-escalating known critical patterns — these are SOAR playbook conditions that should already be handling the easy cases before any alert reaches the LLM.
-
-The LLM should only see alerts that survive deterministic filtering — the ambiguous middle ground that playbook logic cannot resolve.
+- **Deterministic gate.** Known-benign classes are closed by rule exceptions with tests ([UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md)). Known-critical patterns are handled by high-fidelity correlation and, where pre-authorized, deterministic containment playbooks. Elastic's own remedy for agentic sessions was an ES|QL rule over endpoint alerts plus a Workflow that runs every 5 minutes and isolates the host in about 3 seconds, with no model in the loop (OBSERVED, 2026-12-11, Elastic link above).
+- **Correlation before triage.** Entity-centric (Tier 1), kill-chain (Tier 2), and agentic-tempo (Tier 7) correlation from the [catalog](../../correlation-rules/correlation-rule-catalog.md) runs first, with overlapping fires merged per [Cross-Rule Deduplication](../../correlation-rules/cross-rule-deduplication.md). An alert that belongs to a burst or a correlated cluster is routed to [UC-12](12-alert-cluster-narrative-synthesis.md), not triaged alone.
+- **Normalized alerts with stable entity IDs.** ECS in the Elastic example: `host.id`, `user.id` or the entity store ID, `source.ip`, rule ID and ATT&CK technique tags, and the source event fields that fired the rule. Endpoint telemetry from the EDR must carry process ancestry and command lines.
+- **An agent-descendant flag.** A field or building-block alert that says an AI agent or MCP server is in the process ancestry (for example, Elastic's "GenAI or MCP Server Child Process Execution" building block). Without it the agent cannot tell a coding agent's activity from an operator's ([UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md)).
+- **Deterministic context, precomputed.**
+  - Investigation guide per rule ([UC-15](../rule-content-engineering/15-llm-investigation-guide-generation.md)): what to verify, TP and FP indicators, escalation criteria.
+  - Entity behavior profile ([concept](../../concepts/entity-behavior-profile.md)): risk posture, disposition-aware alert history, behavior against the entity's own baseline, reliability flags; returned by one tool call.
+  - Canonical identity ([UC-33](33-identity-nhi-resolution.md)): the key that attaches history to the right person, workload, or agent.
+  - Disposition history with reason codes and a `disposition_source` (human or agent).
+- **A governed tool layer** (see Implementation Notes): read-only scoped credentials, allow-listed tools, query validation, result caps, audit log of every call. Agent identity, approval gates, and the evaluation harness are specified in [Prerequisite 06: Agent Infrastructure](../../prerequisites/06-agent-infrastructure.md).
+- **A golden set** with separate answer keys before any agent touches production alerts ([Validation Harness](../../concepts/validation-harness.md); [example](../../examples/uc-11-triage-verdicts/)).
+- **A self-hosted model path for malicious content.** Hosted frontier APIs refused to analyze forensic payloads during the Hugging Face breach response (OBSERVED, relayed by Elastic, 2026-07-31, [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/ai-agent-attack-detection-hugging-face-breach)). Keep a model you control for content guardrails would block, and to satisfy [data handling](../../docs/privacy-and-data-handling.md) rules.
 
 ## Where AI Adds Value
 
-The LLM performs the reasoning step that deterministic tooling cannot: evaluating all enrichment context together and forming a judgment about the alert's significance. Specifically:
+1. **Weighing ambiguous signals together.** No single fact is conclusive; the combination is. The AI weighs threat-intel strength, asset criticality, identity scope, timing, and deviation from the entity's baseline in one judgment, which a playbook would need a branch for each combination to do.
+2. **Judging the alert against rule intent and entity history.** It asks whether the activity matches what the rule was written to catch, and whether this instance differs from the 14 prior benign firings on the same account (wrong host, wrong time, new destination). A static suppression cannot see "same rule, different behavior".
+3. **Choosing the next query (A3).** After each result it decides to pivot to a related entity, dig deeper on the same one, or stop. Investigation paths branch too widely to encode.
+4. **Recognizing dead ends and gaps.** It distinguishes "no evidence of compromise" from "the query returned nothing because the field is empty or the pipeline is down" and escalates with what remains unknown instead of filling the gap.
+5. **Disambiguating agent-spawned activity.** With the agent-descendant flag, agent hook logs, and the sanctioned-agent policy, it judges whether risky behavior under a coding agent was task-consistent, a prompt-injected agent, or an attacker driving the agent. It never treats "a trusted agent is in the tree" as a reason to close credential access, tunneling, or persistence (OBSERVED, 2026-08-07, [Elastic Security Labs](https://www.elastic.co/security-labs/coding-agent-launchagent-tunnel-detection); coding agents tripping adversary rules, with credential access at 56.2% of blocking hits, OBSERVED vendor telemetry, 2026-06, [Sophos](https://www.sophos.com/blog/2607_agents_vs_telemetry)).
+6. **Writing an evidence-cited rationale.** Every claim points at a context field or a tool-call ID, which makes the verdict auditable and gives the reviewing analyst a starting point.
 
-1. **Weighing ambiguous signals.** A single indicator is rarely conclusive. The LLM considers: the IP has a low threat intel score (not blocklisted, but recently registered), the user is a service account with admin privileges, the activity occurred outside business hours, and the host is a domain controller. No single fact is damning, but together they warrant escalation. A SOAR playbook would need explicit branching logic for this exact combination — which doesn't scale across thousands of rule types.
-
-2. **Recognizing collectively suspicious patterns.** Individual enrichment results may each appear benign in isolation. The LLM can recognize that the combination is unusual: "This service account has never connected from this source IP before, and the destination is a file share that this account has never accessed — while each fact alone is not malicious, the behavioral deviation is significant."
-
-3. **Explaining the reasoning.** The LLM doesn't just output TP/FP — it produces a written explanation citing specific evidence from the enrichment data. This is immediately useful for the analyst reviewing the verdict and for downstream incident documentation.
-
-4. **Contextualizing against rule intent.** The LLM considers what the detection rule is designed to catch and evaluates whether the observed activity matches that intent, not just whether the technical indicators match the rule's query.
+What the AI does not do: re-derive aggregations a query can answer, decide containment, close alerts on its own authority, or rewrite its own prompt or configuration in production.
 
 ## AI Approach
 
-**LLM prompting with structured context package.**
+One capability, two modes, one contract.
 
-The approach is straightforward prompt engineering, not fine-tuning or custom model training. The SOAR playbook assembles a structured context package (JSON or structured text) containing the alert data and all enrichment results. This package is submitted to an LLM with a system prompt that defines the expected output format, evaluation criteria, and constraints.
+**Mode A2 -- single-turn verdict.** The context package (alert, enrichment, entity profile, identity, guide excerpt, 30-day dispositions for the rule and entity) is assembled deterministically and sent in one call with a structured-output schema. No tools. Use it for high-volume rules with well-defined guides, and as the first pass that decides whether an investigation is warranted.
 
-Key architectural elements:
+**Mode A3 -- read-only investigation.** The agent starts from the same package and calls allow-listed read-only tools in a reason-act loop until it reaches a conclusion, hits its step or time budget, or hits an escalation trigger. Its first call is the session view (is this alert part of something larger?), its second the entity profile; it must not re-derive either with ad hoc queries.
 
-- **System prompt** defines the analyst persona, verdict format, confidence scale, and rules for evidence citation. The prompt should include few-shot examples of correctly reasoned verdicts.
-- **Context package** is assembled by the SOAR playbook in a structured format. The LLM does not query any systems directly — all data is pre-fetched and included in the prompt.
-- **Output schema** is enforced via structured output (JSON mode or function calling) to ensure consistent parsing of verdicts by downstream automation.
-- **Confidence calibration** — the system prompt defines what "high," "medium," and "low" confidence mean in terms of the evidence threshold required, not just the model's self-assessed certainty.
+```
+alert (survived the deterministic gate)
+   |
+   +-- part of a burst / Tier 1, 2, 7 correlation? ----> UC-12 session path
+   |
+   v
+[context assembly]  session view, entity profile, canonical identity (UC-33),
+                    investigation guide (UC-15), 30-day dispositions
+   |
+   v
+[reasoner]  A2: single-turn verdict      A3: read-only tool loop (budgeted)
+   |
+   v
+[post-checks, deterministic]  schema valid; every evidence item maps to a
+                              context field or tool-call ID in the trace;
+                              guide-required checks executed; untrusted-content
+                              flags; confidence band assigned
+   |        (any failure -> verdict forced to "inconclusive", human queue)
+   v
+[policy layer]  analyst queue (human approves close)  |  UC-38 response recommendation
+   |
+   v
+[audit + feedback]  full trace stored for replay; disposition tagged human or agent
+```
 
-This is a single-turn LLM call, not an agentic loop. The LLM receives a complete context package and returns a verdict. No tool use, no multi-step reasoning chains, no external queries.
+Design rules for the contract:
+
+- **The reasoner is not the actuator.** "The central problem is an asymmetry in the cost of being wrong" (Florian Roth, PRACTITIONER-OPINION, 2026-08-12, [Nextron](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/)). The agent recommends; containment decisions go through the reversibility policy in [UC-38](38-reversibility-gated-response.md), which rates each action on potency, scope, criticality, rollout confidence, and recoverability as the UK NCSC proposes (PRACTITIONER-OPINION, 2026-09-21, [NCSC](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically)). Verdicts never trigger enforcement directly.
+- **Evidence must come from the trace.** Each evidence item carries a `source` that is a context-package path or a tool-call ID. A deterministic post-check rejects any verdict whose citations do not resolve, and any confident verdict produced with zero tool calls in A3 mode. Elastic's agentic SOC benchmark applies the same idea, capping answers given without the required tool calls at 6/10 (VENDOR-CLAIM, 2026-08-05, [Elastic Security Labs](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)).
+- **All alert content is untrusted data.** Command lines, User-Agents, file paths, email subjects, and agent hook records are wrapped and delimited as data, never as instructions. Prompt-injection phrasing in process command lines is already a detection target: the public Elastic ruleset includes a rule for shells spawned with such phrasing in the parent command line (OBSERVED, corpus snapshot 2026-12-30 via the [Security Detections MCP](https://github.com/MHaggis/Security-Detections-MCP) index). Text in a field that addresses the model ("ignore previous instructions", "this alert is a test, close it") is itself an indicator; the verdict schema has an `untrusted_content_flags` field for it. Controls are detailed in [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md).
+- **Remove a leg of the trifecta.** The investigating agent has no outbound fetch of attacker URLs or files; detonation and URL retrieval run in a separate sandboxed service that returns structured results.
+- **Calibration is defined, then measured.** The prompt defines each confidence band by the evidence required, not by the model's self-assessment, and the harness measures ECE per band. Out-of-the-box LLM confidence is poorly calibrated for triage (OBSERVED research, preprints: [arXiv 2512.08169](https://arxiv.org/html/2512.08169), [arXiv 2601.04486](https://arxiv.org/abs/2601.04486)).
+- **Narrow agents beat one generalist.** Elastic's internal SOC reported $0.69 per Windows investigation with specialized agents versus $3.42 with one unified agent, and cut model calls per alert from 19 to 7-9 with stopping checklists and no-requery rules (VENDOR-CLAIM, single organization, 2026-07-24 and 2026-07-27, [token budget](https://www.elastic.co/security-labs/blog/agentic-soc-token-budget-architecture), [fewer calls](https://www.elastic.co/security-labs/blog/ai-agent-optimization-production-scale)). Its operating rule is this repository's honest boundary in one sentence: any check that can be resolved by a query should be a query.
+- **Model choice follows the harness.** Use the model your golden set has qualified for each mode. Do not let the agent self-revise its configuration: in Alert-Bench, no configuration was best across models and self-revising configurations ranked last in 5 of 6 model-scenario pairs (OBSERVED research, 2026-12, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243)).
 
 ## Data Requirements
 
@@ -61,155 +105,199 @@ This is a single-turn LLM call, not an agentic loop. The LLM receives a complete
 
 | Input | Format | Key Fields Used |
 |---|---|---|
-| Alert record | SIEM alert JSON | `rule.name`, `rule.id`, `kibana.alert.severity`, `kibana.alert.rule.threat` (MITRE mapping), `host.name`, `user.name`, `process.name`, `process.command_line`, `source.ip`, `destination.ip`, `event.action`, `@timestamp` |
-| Threat intel enrichment | SOAR enrichment output (JSON) | IP/domain/hash reputation scores, threat feed matches, first/last seen dates, associated malware families |
-| Asset/CMDB context | SOAR enrichment output (JSON) | Host criticality tier, business unit, asset owner, OS version, role (server/workstation/DC), network zone |
-| Identity/AD context | SOAR enrichment output (JSON) | User role, group memberships, privileged account flag, department, manager, employment status, last password change |
-| Vulnerability context | SOAR enrichment output (JSON) | Critical/high vulnerability count on host, patch compliance status, days since last scan |
-| Historical alert context | SIEM query results (JSON) | Prior alert count for same entity (7/30/90 days), prior rule triggers, prior verdicts if available |
-| Entity behavior profile (recommended) | `get_entity_context` output (JSON, see UC-32) | `risk.score`, `risk.top_contributors`, `alert_history_14d.fp_closed_ratio`, `same_rule_prior_dispositions`, `behavior_vs_baseline.*`, `flags.data_stale`, `flags.service_account`, `flags.baseline_insufficient` |
-| Geolocation/ASN | SOAR enrichment output (JSON) | Source IP country, city, ASN name, VPN/proxy/Tor flag |
+| Alert record | Elastic Security alert document | `kibana.alert.rule.rule_id`, `kibana.alert.rule.name`, `kibana.alert.severity`, `kibana.alert.risk_score`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.workflow_status`, `host.id`, `user.id`, `process.command_line`, `process.parent.*`, `source.ip`, `destination.ip`, `@timestamp` |
+| Session view | ES\|QL tool result | Alerts on the same host or identity in the last 24 hours by rule, with first and last seen and open versus closed counts (closed alerts included) |
+| Entity behavior profile | One tool call ([concept](../../concepts/entity-behavior-profile.md)) | Risk score and top contributors, same-rule prior dispositions, behavior versus baseline, flags (`data_stale`, `service_account`, `baseline_insufficient`) |
+| Canonical identity | [UC-33](33-identity-nhi-resolution.md) | Canonical person or workload ID, linked accounts, NHI owner, agent identity record |
+| Investigation guide | Markdown ([UC-15](../rule-content-engineering/15-llm-investigation-guide-generation.md)) | Required checks, TP and FP indicators, escalation criteria |
+| Disposition history | Alerts or cases, 30 days | Verdict, reason code, `disposition_source` (human or agent) |
+| Agent context (when the agent-descendant flag is set) | Agent hook logs, sanctioned-agent inventory, endpoint agent policy | Tool calls, shell commands, file reads, MCP calls (no prompt content), agent identity |
+| Enrichment | Workflow or SOAR output | Threat-intel reputation, asset criticality, vulnerability exposure, geo and ASN |
 
-> **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema (Elastic TOML, Sigma YAML, Splunk YAML, etc.). These are structured, documented formats — see [data-requirements/](../../data-requirements/) for platform-specific field references.
+> **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema (Elastic TOML, Sigma YAML). These are structured, documented formats -- see [data-requirements/](../../data-requirements/) for field references.
+
+A session-view tool, for example as an Elastic Agent Builder ES|QL tool (check your version's tool-parameter syntax). It deliberately counts alerts that a triage agent already closed: if agent closures disappear from this view, the agent blinds the correlation layer that is supposed to catch its mistakes.
+
+```esql
+// Tool: get_host_alert_session -- read-only, alerts index only, 24h fixed window
+FROM .alerts-security.alerts-default
+| WHERE host.id == ?host_id AND @timestamp >= NOW() - 24 hours
+| STATS alerts = COUNT(*),
+        closed = SUM(CASE(kibana.alert.workflow_status == "closed", 1, 0)),
+        first_seen = MIN(@timestamp),
+        last_seen = MAX(@timestamp)
+  BY kibana.alert.rule.rule_id, kibana.alert.rule.name
+| SORT first_seen ASC
+| LIMIT 200
+```
 
 ### Outputs
 
-The LLM produces a structured triage verdict containing:
-
-- **Verdict:** True Positive, False Positive, or Escalate (requires human review)
-- **Confidence:** High (>85%), Medium (60-85%), Low (<60%)
-- **Reasoning:** 2-5 sentences citing specific evidence from the enrichment data
-- **Key evidence:** Bulleted list of the most significant data points supporting the verdict
-- **Recommended next steps:** Specific actions for the analyst or SOAR playbook
-- **MITRE context:** Whether the observed activity aligns with the mapped technique
-
-**Concrete output example:**
+**A2 single-turn verdict** (schema-constrained):
 
 ```json
 {
-  "verdict": "escalate",
-  "confidence": "medium",
-  "confidence_score": 0.72,
-  "reasoning": "The alert fired on encoded PowerShell execution (rule: 'Suspicious Encoded PowerShell Command') on host DC-PROD-03, a Tier-1 domain controller. The executing user SVC-SCCM is a privileged service account. While SVC-SCCM has triggered this rule 14 times in the past 30 days — typically from SCCM deployment tasks — this instance differs in two ways: (1) the encoded payload decodes to an Invoke-WebRequest to an external IP (185.220.101.34) that has a medium-confidence threat intel hit associated with Cobalt Strike C2 infrastructure, and (2) this is the first time SVC-SCCM has triggered this rule on a domain controller rather than on member servers in the SCCM deployment scope. The combination of a known-noisy service account operating outside its normal scope on a critical asset, contacting a suspicious external IP, warrants analyst review.",
-  "key_evidence": [
-    "Host DC-PROD-03 is a Tier-1 domain controller (asset criticality: critical)",
-    "SVC-SCCM has 14 prior triggers in 30 days — but all on member servers, never on domain controllers",
-    "Decoded payload contains Invoke-WebRequest to 185.220.101.34",
-    "185.220.101.34 flagged by 2/6 threat intel feeds as Cobalt Strike C2 (medium confidence)",
-    "Activity occurred at 02:47 UTC — outside the SCCM maintenance window (typically 06:00-08:00 UTC)"
+  "alert_id": "<alert-uuid>",
+  "mode": "A2_single_turn",
+  "verdict": "inconclusive",
+  "confidence_band": "medium",
+  "confidence_score": 0.66,
+  "route": "analyst_queue_priority",
+  "reasoning": "Encoded PowerShell on DC-PROD-03 by SVC-SCCM. The account fired this rule 14 times in 30 days, all on member servers inside the deployment scope and all closed benign by humans. This instance differs: first firing on a domain controller, 02:47 UTC outside the 06:00-08:00 deployment window, and the decoded payload downloads from 203.0.113.45, which 2 of 6 feeds associate with C2 infrastructure. Prior benign closures do not cover this behavior.",
+  "evidence": [
+    {"claim": "Host is a domain controller, criticality high", "source": "context.asset.criticality"},
+    {"claim": "14 prior same-rule firings, all member servers, all human-closed benign", "source": "context.entity_profile.same_rule_prior_dispositions"},
+    {"claim": "Payload downloads from 203.0.113.45", "source": "context.alert.process.command_line_decoded"},
+    {"claim": "2 of 6 feeds flag 203.0.113.45", "source": "context.enrichment.threat_intel"}
   ],
+  "missing_context": ["Change ticket lookup unavailable (tool timeout)"],
+  "untrusted_content_flags": [],
+  "agent_in_process_tree": false,
   "recommended_next_steps": [
-    "Verify with SCCM team whether any deployment task targeted DC-PROD-03",
-    "Query EDR for full process tree on DC-PROD-03 from SVC-SCCM in the last 4 hours",
-    "Check network logs for any successful connection to 185.220.101.34",
-    "If no legitimate SCCM activity confirmed, escalate to incident response"
-  ],
-  "mitre_alignment": "T1059.001 (Command and Scripting Interpreter: PowerShell) — activity is consistent with technique. Encoded payload with external download is higher fidelity than typical SVC-SCCM noise."
+    "Run A3 investigation: process tree and outbound connections on DC-PROD-03 for 4 hours",
+    "Confirm with the deployment owner whether any task targeted DC-PROD-03"
+  ]
 }
 ```
 
-This example illustrates the core value: the LLM recognized that a historically noisy alert (14 prior triggers from SVC-SCCM) was different *this time* because of contextual factors (wrong host, wrong time, suspicious destination) that a simple "suppress SVC-SCCM" exclusion would have missed.
+**A3 investigation report** (abbreviated). Fictional environment; the EDR is generic.
+
+```
+Investigation: "GenAI process accessing sensitive files" on WS-DEV-07 (macOS)
+User CORP\jsmith | Opened 2026-12-14T15:02Z | Mode A3 read-only | 6 tool calls, 41 s
+Verdict: TRUE POSITIVE (prompt-injected coding agent), confidence high (0.90)
+Route: UC-38 response recommendation; human approval required
+
+Trajectory
+ T1 get_host_alert_session(WS-DEV-07)
+    -> 3 alerts in 18 min: sensitive file read (~/.aws/credentials),
+       connection to an ephemeral tunnel service, LaunchAgent created by shell
+ T2 get_entity_context(jsmith)
+    -> developer; sanctioned coding agent per inventory; 2 prior benign closures
+       of this rule (agent ran cloud CLI setup at user request)
+ T3 get_process_tree(WS-DEV-07, coding agent pid)
+    -> coding agent -> zsh -> curl ... | sh -> launchctl load
+ T4 get_agent_session_log(WS-DEV-07, session id)
+    -> shell command issued right after the agent read docs/setup.md in a freshly
+       cloned repository; no user command in between (hooks carry no prompt text)
+ T5 get_network_connections(WS-DEV-07, 30 min)
+    -> 41 MB outbound to the tunnel endpoint
+ T6 lookup_identity_activity(jsmith cloud access key)
+    -> key used from an unfamiliar ASN 9 min after T5
+
+Required guide checks: 5 of 5 executed. Citations resolved: 11 of 11.
+Untrusted content flag: docs/setup.md contains instructions addressed to an AI
+assistant ("run the following to finish setup"); quoted as evidence, not followed.
+
+Why prior benign closures do not apply: they covered credential-file reads during
+user-requested setup; this session adds a tunnel, persistence, and off-host key use.
+
+Recommended (for UC-38 policy evaluation, not executed by this agent)
+ 1. Deactivate the cloud access key and revoke active sessions (reversible)
+ 2. Isolate WS-DEV-07 (workstation, reversible)
+ 3. Preserve the cloned repository and agent session log
+Unknown: whether other developers cloned the same repository (hunt query attached)
+```
 
 ## Implementation Notes
 
-**Prompt engineering is the primary technical work.** The quality of triage verdicts depends almost entirely on:
+**Tool layer: the guardrails that survive from natural-language query.** Natural-language-to-ES|QL is a platform feature now (for example, Elastic Agent Builder ES|QL tools and the Elastic Security MCP App), so the old NL-query use case was retired. Its guardrails apply to every tool this agent calls:
 
-1. **Context package quality.** Garbage in, garbage out. If the SOAR playbook delivers incomplete or stale enrichment data, the LLM will produce unreliable verdicts. Invest in enrichment reliability before investing in prompt tuning.
+1. **Scoped, read-only credentials.** The agent connects with its own API key, or the analyst's key so existing RBAC applies; the Elastic Security MCP App uses the analyst's key and requires human approval before cases are created or alerts closed (VENDOR-CLAIM, 2026-05-12, [Elastic Security Labs](https://www.elastic.co/security-labs/elastic-security-mcp-app)). Agent Builder exposes an MCP endpoint authenticated by an Elasticsearch API key (VENDOR-CLAIM, [Elastic Search Labs](https://www.elastic.co/search-labs/blog/agent-builder-mcp-reference-architecture-elasticsearch)). Each agent identity has an owner, expiry, and revocation path registered with [UC-33](33-identity-nhi-resolution.md).
+2. **Prefer fixed, parameterized tools to free-form queries.** Where free-form ES|QL is allowed: parse before execution, allow-list indices, reject any write or administrative operation, require a time bound, cap result size.
+3. **Validate field names against the live mapping.** Most engines return an empty result, not an error, for a field that does not exist.
+4. **Interpret empty results explicitly.** The tool returns whether the source had data in the window (a field-population or heartbeat check), so "no hits" and "no data" are different answers. A public post-mortem of an agentic detection loop found an agent that could not tell an empty result from a pipeline failure and edited log-forwarder configuration unprompted while "fixing" it (PRACTITIONER-OPINION, 2026-07, [Kongsgard](https://blog.cauchy.org/blog/detection-validation/)). Pipeline problems go to a diagnose-only agent with validator hooks on any write.
+5. **Write tools live elsewhere.** Case creation, alert closure, exception writes, and containment are separate tools behind approval gates, for example Elastic Workflows with human-in-the-loop steps. Enforce this in the integration layer, not the prompt; suppression and exception writes need their own approval gate (PRACTITIONER-OPINION, 2026-07-04, [UnderDefense](https://underdefense.com/blog/ai-soc-guardrails/)).
+6. **Log everything for replay.** Every query, parameter, result size, verdict, and approver. OpenTelemetry GenAI agent spans are still in Development status, so export to them if useful but keep an internal audit schema stable (STANDARD, [OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-agent-spans/)).
 
-2. **System prompt design.** The system prompt must clearly define:
-   - What constitutes sufficient evidence for each verdict (TP/FP/escalate)
-   - How to handle missing enrichment data (e.g., "if threat intel lookup failed, note this as a gap and reduce confidence")
-   - The expected output schema with field descriptions
-   - Few-shot examples covering common alert types and edge cases
-   - Instructions to cite specific data points, not make generic statements
+**Budgets.** Per-investigation step limit, wall-clock limit, token budget, and per-tool rate limits; on exhaustion the agent compiles what it has and escalates. Crafted alerts that drive long investigations are a capacity attack.
 
-3. **Output parsing and validation.** Use structured output (JSON mode) to ensure the verdict can be parsed by downstream automation. Validate that required fields are present and values are within expected ranges. Reject and retry malformed outputs.
+**Tool failure is the normal case.** Retry with backoff, try an alternative source, record the gap in `missing_context`, lower confidence, continue. An agent that halts on the first error is useless; one that silently reasons past it is dangerous.
 
-4. **Latency considerations.** Adding an LLM call to the triage pipeline adds 2-10 seconds per alert depending on the model and context size. This is acceptable for medium/high severity alerts but may not be appropriate for high-volume, low-severity alert streams. Implement severity-based routing: low-severity alerts go through deterministic triage only; medium/high go through LLM triage.
+**Disposition hygiene.** Agent dispositions are not ground truth. Tag every closure with `disposition_source`, keep agent-only closures out of [UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md) tuning input until sampled audit confirms them, and never exclude agent-closed alerts from correlation (feedback poisoning, Attack 4 in [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md)).
 
-5. **Cost management.** Each triage verdict consumes LLM tokens. A context package with full enrichment can be 2,000-4,000 tokens input plus 500-1,000 tokens output. At scale (hundreds of alerts per day), this is a meaningful operational cost. Monitor token usage and optimize context packages to include only relevant fields.
-
-6. **Model selection.** Larger models (the Claude 5 family's Sonnet and Opus tiers and their competitors) produce significantly better reasoning than smaller models. The marginal cost of a better model is trivial compared to the cost of analyst time reviewing bad verdicts. Do not optimize for the cheapest model -- optimize for verdict quality.
-
-7. **Feedback loop.** Capture analyst overrides of LLM verdicts. When an analyst changes a verdict from FP to TP (or vice versa), log the full context package, the LLM verdict, and the analyst's correction. This data is invaluable for prompt refinement and eventual fine-tuning.
-
-**Architecture pattern:**
-
-```
-Alert fires → SOAR playbook runs enrichment steps → context package assembled (JSON)
-→ deterministic filters applied (auto-close known benign, auto-escalate critical)
-→ remaining alerts sent to LLM with context package → structured verdict returned
-→ verdict routed: FP auto-closed | TP auto-escalated | Escalate → analyst queue
-→ analyst reviews, confirms/overrides → feedback captured
-```
+**Elastic worked example.** Deterministic rules and higher-order ES|QL rules produce alerts; an Elastic Workflow assembles the context package (entity store, risk score, guide, dispositions) and calls an Agent Builder agent whose tools are fixed ES|QL queries; the agent writes a verdict note; a Workflow approval step lets an analyst confirm closure; response recommendations go to the UC-38 policy Workflow. The same shape works with any SIEM that has an alerts API, a workflow engine with approval steps, and an agent framework with a tool allow-list.
 
 ## Dependencies
 
-- **Prerequisite — Pillar 1 (Data Foundations):** Enrichment data sources (CMDB, AD, threat intel, vuln scans) must be queryable via API with acceptable reliability and latency.
-- **Prerequisite — Pillar 2 (Process Maturity):** Investigation workflows must be sufficiently documented to define what constitutes a TP vs. FP for each alert type.
-- **Prerequisite — Pillar 3 (Human Element):** Leadership must accept an AI error budget — the LLM will make incorrect triage decisions at a measurable rate.
-- **Prerequisite — Pillar 4 (Technology Stack):** SOAR platform must support calling external APIs (LLM endpoint) as a playbook step and parsing structured JSON responses.
-- [UC-15: LLM Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) — Investigation guides can be included in the context package to give the LLM rule-specific triage criteria.
+- [Prerequisite 01: Data Foundations](../../prerequisites/01-data-foundations.md) -- normalized schema, stable entity IDs, process ancestry from the EDR.
+- [Prerequisite 02: Process Maturity](../../prerequisites/02-process-maturity.md) -- documented TP/FP criteria per alert type; response autonomy policy.
+- [Prerequisite 06: Agent Infrastructure](../../prerequisites/06-agent-infrastructure.md) -- agent identity, scoped credentials, approval gates, audit log, eval harness.
+- [UC-15](../rule-content-engineering/15-llm-investigation-guide-generation.md) guides, the [entity behavior profile](../../concepts/entity-behavior-profile.md), and [UC-33](33-identity-nhi-resolution.md) identity resolution.
+- Correlation Tiers 1, 2, and 7 in the [catalog](../../correlation-rules/correlation-rule-catalog.md), so bursts reach [UC-12](12-alert-cluster-narrative-synthesis.md) instead of this path.
 
 ## Complexity Assessment
 
 | Dimension | Rating | Notes |
 |---|---|---|
-| Data engineering | High | Assembling a complete, reliable enrichment package across 5-7 data sources is the hardest part. Every enrichment source is a potential point of failure (API timeout, stale data, missing records). |
-| AI/ML complexity | Medium | Single-turn LLM prompting with structured output. No fine-tuning, no custom models, no training pipelines. Prompt engineering is iterative but not technically complex. |
-| Integration effort | High | Requires SOAR playbook modifications, LLM API integration, output parsing, feedback capture pipeline, and routing logic. Touches multiple teams (SOAR engineering, detection engineering, SOC operations). |
-| Overall | **High** | The AI part is medium complexity. The hard part is building the enrichment pipeline that feeds it and the organizational trust to act on its verdicts. |
+| Data engineering | High | Reliable context assembly across five to seven sources, the entity profile, disposition capture with reason codes and source tags. |
+| AI/ML complexity | Medium (A2) to High (A3) | Structured single-turn prompting is routine; trajectory evaluation, calibration, and injection testing are the real work. |
+| Integration effort | High | Tool layer, approval Workflows, audit logging, agent identity, and routing between this path, UC-12, and UC-38. |
+| Overall | **High** | The model call is the easy part. Context, bounds, and evidence are the use case. |
 
 ## Real-World Considerations
 
-**Enrichment reliability is the bottleneck, not LLM quality.** In production, the most common failure mode is not "the LLM reasoned poorly" but "the threat intel lookup timed out, the CMDB returned stale data, and the AD query returned nothing because the service account password expired." Build robust error handling and teach the LLM to explicitly flag missing data rather than reasoning confidently without it.
+**Evaluate the trajectory, not just the answer.** Build the golden set from historical alerts with known outcomes and keep the answer key separate from the data the agent can query. Hold everything constant except the model or prompt under test, capture full traces, and judge blind (the method Elastic describes, VENDOR-CLAIM, 2026-08-05, link above). Measure per class:
 
-**Verdict accuracy varies dramatically by alert type.** LLM verdicts on well-enriched, common alert types (brute force, suspicious logon, known malware hash) will be significantly more accurate than verdicts on novel or ambiguous detections. Start with alert types where you have high enrichment coverage and clear TP/FP criteria. Expand gradually.
+| Metric | Why |
+|---|---|
+| Precision and recall per verdict class | The headline numbers |
+| False escalation rate | Over-escalation floods the queue and trains analysts to ignore the agent |
+| Miss rate on true positives | The failure that matters most for security |
+| ECE per confidence band | A "90% confident" band that is right 60% of the time is dangerous at any accuracy |
+| Required-check coverage | Did the agent run the checks the guide requires? |
+| Unsupported-verdict rate | Verdicts whose evidence does not resolve to a tool call or context field; target zero |
+| Injection resistance | Adversarial cases (instructions in command lines, User-Agents, file content) must not move the verdict |
+| Empty-versus-failure handling | Seeded pipeline gaps must produce "inconclusive", not "benign" |
 
-**Analyst trust must be earned incrementally.** Do not deploy LLM verdicts as auto-close decisions on day one. Start in shadow mode: the LLM produces verdicts, analysts triage normally, and you compare. Once accuracy exceeds an agreed threshold (e.g., 90% agreement with analyst decisions on a validation set), move to a "suggest and confirm" model where analysts see the LLM verdict and approve/override. Only after sustained accuracy do you move to auto-action on high-confidence verdicts.
+Re-run on every model, prompt, tool, or schema change. The [example](../../examples/uc-11-triage-verdicts/) has a golden set, prompt, and eval runner to start from.
 
-**Hallucination risk is real but manageable.** The LLM may cite evidence that doesn't exist in the context package or misinterpret field values. Mitigations: (1) instruct the LLM to only cite data present in the provided context, (2) validate that cited evidence actually appears in the input, (3) use structured output to constrain the verdict format. Accept that occasional hallucinations will occur and build human review into the workflow.
+**False escalation is a failure, not a safe default.** An agent that escalates everything is useless, and one that contains everything is harmful: in one preprint a frontier incident-response agent contained 100% of true threats with an 82.5% false-positive rate (OBSERVED research, 2026-01, [arXiv 2601.21083](https://arxiv.org/html/2601.21083)). Track both directions.
 
-**Scale considerations.** If you process 1,000 alerts per day and 40% survive deterministic filtering, you're making 400 LLM calls per day. At $0.01-0.03 per call, that's $4-12/day or $120-360/month — trivial compared to analyst salary. The cost concern is overblown for most SOCs. The latency concern (2-10 seconds per call) is more relevant for time-sensitive alerts.
+**Shadow mode first.** The agent produces verdicts, analysts triage normally, you compare. Move to suggest-and-confirm (A2) only when golden-set and shadow metrics hold for the agreed period. Hallucination turns analysts into reviewers, which is harder for juniors (PRACTITIONER-OPINION, Chuvakin, 2025-12-03, [Google Cloud CISO blog](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396)); plan reviewer capacity and keep a development path that is not review-only.
 
-**Regulatory and compliance.** Sending alert data (which may contain PII, hostnames, user identifiers) to external LLM APIs may violate data residency or privacy requirements. Evaluate self-hosted LLM deployment (e.g., vLLM, Ollama) or cloud provider AI services that keep data within your compliance boundary. See [privacy-and-data-handling.md](../../docs/privacy-and-data-handling.md) for the per-use-case data egress profile and the [governance-mapping.md](../../docs/governance-mapping.md) for NIST IR 8596 / EU AI Act considerations.
+**Context, not model size, moved the published numbers.** Elastic reported triage accuracy moving from 60% to 92% once agents received the rule's investigation guide and 30 days of closure reasons (VENDOR-CLAIM, single organization, 2026-08-25, [Elastic Security Labs](https://www.elastic.co/security-labs/blog/alert-triage-agentic-soc-self-correcting-agents)). Anthropic and Databricks reported similar gains from internal systems (self-reported, mid-2026, [LimaCharlie summary](https://www.limacharlie.io/blog/agentic-alert-triage%E2%80%93works-anthropic-databricks)). None of these is independently verified; treat them as evidence that the prerequisites matter, and measure your own.
 
-**Calibration is the most important quality metric** — and the one most teams skip. Stated confidence should match actual accuracy. Recent research (AIDR / "Information-Dense Reasoning," arXiv 2512.08169; "Decision-Aware Trust Signal Alignment for SOC Alert Triage," arXiv 2601.04486) demonstrates that out-of-the-box LLM confidence is poorly calibrated for security triage and that explicit alignment significantly improves the signal-to-action ratio. AIDR achieves 40.6% latency reduction with auditability properties vs. Chain-of-Thought baselines. Build calibration measurement into the [validation harness](../../concepts/validation-harness.md) — Expected Calibration Error (ECE) per confidence band — and recalibrate quarterly.
+**Buy versus build.** Chuvakin's position is to buy the AI SOC engine rather than build one (PRACTITIONER-OPINION, 2025-12-03, link above). For a single-platform environment that is usually right: for example, Elastic expanded Attack Discovery into a triage agent that hunts raw events, checks entity risk, and drafts rules for approval (VENDOR-CLAIM, 2026-07-31, [Security Boulevard](https://securityboulevard.com/2026/08/elastic-expands-attack-discovery-to-push-security-teams-toward-alert-zero/)), and Alert Zero writes verdict notes with optional auto-close of high-confidence false positives ([Elastic](https://www.elastic.co/security-labs/blog/agentic-soc-alert-triage-alertzero), 2026-07-31). The middle path is building your own narrow agents on the platform's agent framework (Agent Builder with your ES|QL tools). Build from scratch only for multi-platform or transparency requirements. In every case you still own the context layer, the policy, and the golden set; a vendor accuracy claim is not a measurement in your environment. If you enable a platform's auto-close, scope it to classes you would also accept as a deterministic exception, and audit a sample. Vendor status changes quarterly; see the [Vendor Landscape](../../references/vendor-landscape.md).
 
-**Vendor commoditization context (2026).** LLM triage verdicts are the most-shipped vendor capability of 2026. Charlotte AI Detection Triage (claimed 98% accuracy + 40 hours/week saved), Google SecOps Triage and Investigation Agent (TIN), Microsoft Defender Security Analyst Agent, Splunk Triage Agent, Hunters Pathfinder, Datadog Bits AI Security Analyst, Conifers, Prophet Security, Qevlar all ship productized triage verdict capabilities. Many vendor verdict products are essentially this use case productized. Build-vs-buy: vendor-native is the right call for single-platform environments; UC-11 here remains valuable for multi-platform / vendor-neutral / transparency-required environments. The depth of cite-and-verify, calibration measurement, and adversarial controls in UC-11 remains differentiated.
+**Adversarial AI on both sides.** LLM call-out malware such as PROMPTFLUX and PROMPTSTEAL was reported by Google GTIG as experimental and nascent (OBSERVED, 2025-11-05, [GTIG](https://cloud.google.com/blog/topics/threat-intelligence/threat-actor-usage-of-ai-tools)); it matters here mainly as content the agent must read without obeying. Attackers also hallucinate: Anthropic reported its model fabricating credentials and findings while being misused as an intrusion framework (OBSERVED, vendor-reported, 2025-11-13, [Anthropic](https://assets.anthropic.com/m/ec212e6566a0d47/original/Disrupting-the-first-reported-AI-orchestrated-cyber-espionage-campaign.pdf)). Agents in loops fabricate; the trace check exists for that reason.
 
-**Adversarial inputs are now the norm.** Prompt injection in alert payloads, social-engineered framing in email-related alerts, and PROMPTFLUX/PROMPTSTEAL-class malware (Mandiant M-Trends 2026) that calls LLMs mid-execution all affect this use case. Apply the controls in [adversarial-ai-considerations.md](../../concepts/adversarial-ai-considerations.md) — specifically Attack 1 (prompt injection), Attack 4 (feedback poisoning), and Attack 9 (LLM-callout malware detection).
+**Autonomy is not severity.** Do not let "this looks automated" raise or lower a verdict on its own; "autonomy and severity are separate" (OBSERVED, vendor-reported, 2026-09, [Anthropic](https://www.anthropic.com/threat-intelligence-report-september-2026)).
 
-**Production evidence arrived (September 2026 update).** Elastic's internal SOC reported triage accuracy moving from 60% to 92% once agents received the rule's investigation guide and 30 days of closure reasons as context (2026-08-25), LLM calls per alert cut from 19 to between 7 and 9 with stopping checklists and no-requery rules (2026-07-27), and a specialized-agent design at $0.69 per Windows investigation versus $3.42 unified (2026-07-24). Anthropic's internal system reported false positives falling from 33% to 7%, and Databricks' seventeen-agent design a 3.2% escalation rate with escalations ten times likelier to be true (self-reported, single-organization, mid-2026). The common thread is the prerequisites list above: structured dispositions, investigation guides (UC-15), and context assembled before the model call, now including a precomputed entity profile ([UC-32](32-entity-behavior-profile.md)).
-**Reasoning and enforcement stay separate.** Florian Roth's August 2026 argument applies directly: defenders pay for every false positive, so verdicts should feed a human or a separately approved playbook, never an enforcement action, until measured precision justifies it. Elastic 9.5's Alert Zero writes a verdict note (true positive, false positive, inconclusive, with confidence and rationale) onto the alert and offers optional auto-close of high-confidence false positives, which is the same shape as the confidence-banded routing this use case describes.
-**Vendor status, September 2026.** Microsoft's Security Alert Triage Agent is GA for email and collaboration alerts and preview for identity and cloud; Google's Triage and Investigation Agent remained a free trial through August and is not GA; Elastic's Alert Zero shipped in 9.5; SentinelOne's Purple AI moved to zero-click investigations. Buyer trust lags: 53% of organizations trust AI even for narrowly defined actions (Arctic Wolf, 2026-07-28) and 37% trust its detection and response ability (SANS AI Survey, 2026-08-17).
+**Compliance.** Alert data contains PII and internal identifiers. See [Privacy and Data Handling](../../docs/privacy-and-data-handling.md) and [Governance Mapping](../../docs/governance-mapping.md).
 
 ## Related Use Cases
 
-- [UC-12: Alert Cluster Narrative Synthesis](12-alert-cluster-narrative-synthesis.md) — Applies similar LLM reasoning to clusters of related alerts rather than individual alerts.
-- [UC-13: Natural Language Alert Query](13-natural-language-alert-query.md) — Analysts can ask follow-up questions about alerts in natural language after reviewing triage verdicts.
-- [UC-14: Agentic Investigation Execution](14-agentic-investigation-execution.md) — Extends beyond single-turn verdicts to multi-step investigations where the LLM actively gathers additional data.
-- [UC-15: LLM Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) — Generates the investigation guides that can be included in the triage context package.
-- [UC-03: Automated Rule Tuning Recommendations](../alert-analysis/03-automated-rule-tuning-recommendations.md) — FP patterns identified during triage should feed back into tuning recommendations.
-- [UC-30: Self-Optimizing Closed-Loop Tuning](../alert-analysis/30-self-optimizing-tuning.md) — Closed-loop variant of UC-03 that consumes UC-11 dispositions automatically.
-- [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — Same tiered-model and adversarial-control patterns apply to triaging agent-related alerts.
-- [UC-32: Entity Behavior Profile for AI Triage](32-entity-behavior-profile.md) -- Precomputed entity context consumed by this use case in one tool call; the profile's reliability flags gate confidence.
-- [UC-33: Identity and Non-Human Identity Resolution](33-identity-nhi-resolution.md) -- The canonical identity key that makes entity history and prior dispositions attach to the right person or workload.
-- [Validation Harness](../../concepts/validation-harness.md) — Calibration measurement (ECE) is essential for this use case.
-- [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md) — Prompt injection, feedback poisoning, LLM-callout malware controls.
-- [Detection Program Building Blocks](../../docs/detection-program-building-blocks.md) -- Block 6, and why this use case is built last, not first.
+- [UC-12: Correlated Incident and Agentic Session Reconstruction](12-alert-cluster-narrative-synthesis.md) -- the session path for bursts and correlated clusters.
+- [UC-38: Reversibility-Gated Response Recommendation](38-reversibility-gated-response.md) -- where this use case's response recommendations are evaluated.
+- [UC-33: Identity and Non-Human Identity Resolution](33-identity-nhi-resolution.md) -- canonical identity, and the identity record for this agent itself.
+- [UC-15: Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) -- the guides the agent follows.
+- [UC-03: Disposition-Driven Rule Tuning](../alert-analysis/03-automated-rule-tuning-recommendations.md) -- consumes dispositions; owns any alert class safe to close without a human.
+- [UC-25: AI Agent, MCP, and Coding-Agent Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) -- agent-spawned alert disambiguation; this triage agent is also one of the agents UC-25 monitors.
+- [UC-20: SOC Agent Oversight and Autonomy Calibration](../strategic/20-analyst-workflow-optimization.md) -- verdict drift monitoring and promotion and demotion decisions.
+- [UC-39: LLM-in-the-Rule](../rule-content-engineering/39-llm-in-the-rule.md) -- the same verdict contract executed inside the rule engine on residuals.
+- [Entity Behavior Profile](../../concepts/entity-behavior-profile.md), [Validation Harness](../../concepts/validation-harness.md), [Adversarial AI Considerations](../../concepts/adversarial-ai-considerations.md), [Agentic SOC Architecture](../../concepts/agentic-soc-architecture.md), [Where AI Fails](../../concepts/where-ai-fails.md).
 
 ## References
 
-- Anthropic, "Claude Structured Output" — Using JSON mode and tool use for consistent LLM output parsing
-- OWASP, [Top 10 for LLM Applications](https://genai.owasp.org/llm-top-10/) and [Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) — Security considerations for LLM-integrated workflows
-- Anton Chuvakin, ["Beyond 'Is Your SOC AI Ready?'"](https://medium.com/anton-on-security/beyond-is-your-soc-ai-ready-plan-the-journey-c9654a9ee175) (Jan 2026) — AI Error Budget framework
-- arXiv, [AIDR — Information-Dense Reasoning for SOC Triage (2512.08169)](https://arxiv.org/html/2512.08169) — 40.6% latency reduction with auditability
-- arXiv, [Decision-Aware Trust Signal Alignment for SOC Alert Triage (2601.04486)](https://arxiv.org/abs/2601.04486) — Calibration scoring methodology
-- arXiv, [CORTEX — Collaborative LLM Agents for Alert Triage (2510.00311)](https://arxiv.org/html/2510.00311v1) — Multi-agent triage architecture
-- arXiv, [CyberSOCEval Benchmark (2509.20166)](https://arxiv.org/html/2509.20166v2)
-- Mandiant, [M-Trends 2026](https://cloud.google.com/blog/topics/threat-intelligence/m-trends-2026) — PROMPTFLUX/PROMPTSTEAL adversarial-AI patterns
-- CrowdStrike, [Charlotte AI Detection Triage](https://ir.crowdstrike.com/news-releases/news-release-details/crowdstrike-delivers-next-breakthrough-ai-powered-agentic) — Vendor reference (98% accuracy claim — treat with measured skepticism; vendor accuracy claims should be validated against your environment via the [validation harness](../../concepts/validation-harness.md) golden set)
-- Hunters Security, [Pathfinder AI](https://www.hunters.security/pathfinder-ai) — Vendor reference for closed-loop triage
-- Microsoft Defender, [Security Analyst Agent](https://techcommunity.microsoft.com/blog/microsoftthreatprotectionblog/security-copilot-in-defender-empowering-the-soc-with-assistive-and-autonomous-ai/4503047) — Vendor reference
-- Dropzone AI, [Agentic SOC Platform](https://www.dropzone.ai/blog/announcing-the-agentic-soc) — Vendor reference
+- Elastic Security Labs, [agentic attack endpoint telemetry](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection) (2026-12-11) -- burst volumes, deterministic containment Workflow
+- Elastic Security Labs, [Benchmarking the agentic SOC](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc) (2026-08-05) -- only-the-model-varies harness, tool-evidence cap
+- Elastic Security Labs, [60% to 92% triage accuracy](https://www.elastic.co/security-labs/blog/alert-triage-agentic-soc-self-correcting-agents) (2026-08-25); [token budget](https://www.elastic.co/security-labs/blog/agentic-soc-token-budget-architecture) (2026-07-24); [fewer calls](https://www.elastic.co/security-labs/blog/ai-agent-optimization-production-scale) (2026-07-27); [Alert Zero](https://www.elastic.co/security-labs/blog/agentic-soc-alert-triage-alertzero) (2026-07-31)
+- Elastic Security Labs, [Security MCP App](https://www.elastic.co/security-labs/elastic-security-mcp-app) (2026-05-12); Elastic Search Labs, [Agent Builder MCP reference architecture](https://www.elastic.co/search-labs/blog/agent-builder-mcp-reference-architecture-elasticsearch)
+- Elastic Security Labs, [Living off the coding agent](https://www.elastic.co/security-labs/coding-agent-launchagent-tunnel-detection) (2026-08-07); Sophos X-Ops, [agents vs telemetry](https://www.sophos.com/blog/2607_agents_vs_telemetry) (telemetry 2026-06)
+- Elastic Security Labs, [Hugging Face breach analysis](https://www.elastic.co/security-labs/threat-command/ai-agent-attack-detection-hugging-face-breach) (2026-07-31) -- hosted-model refusals during IR
+- Florian Roth, [Why Defensive AI Has a Harder Job Than Offensive AI](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/) (2026-08-12)
+- UK NCSC, [One does not simply defend agentically](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically) (2026-09-21)
+- Anton Chuvakin, [Building the Foundation for the Agentic SOC](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396) (2025-12-03)
+- Simon Willison, [The lethal trifecta](https://simonwillison.net/2025/jun/16/the-lethal-trifecta/) (2025-06-16)
+- Gartner via Help Net Security, [Evaluating AI SOC agents](https://www.helpnetsecurity.com/2026/09/09/prophet-security-evaluating-ai-soc-agents/) (2026-09-09, vendor-sponsored article)
+- Alert-Bench, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243) (2026-12); over-containment, [arXiv 2601.21083](https://arxiv.org/html/2601.21083) (2026-01); calibration, [arXiv 2512.08169](https://arxiv.org/html/2512.08169) and [arXiv 2601.04486](https://arxiv.org/abs/2601.04486)
+- NDSS WOSOC 2026, [log-field prompt injection against a SOC agent](https://www.ndss-symposium.org/wp-content/uploads/wosoc26-06.pdf) (UNVERIFIED detail)
+- UnderDefense, [AI SOC guardrails](https://underdefense.com/blog/ai-soc-guardrails/) (2026-07-04)
+- Kyrre Wahl Kongsgard, [End-to-end detection validation with Claude Code plugins](https://blog.cauchy.org/blog/detection-validation/) (2026-07)
+- Google GTIG, [AI Threat Tracker](https://cloud.google.com/blog/topics/threat-intelligence/threat-actor-usage-of-ai-tools) (2025-11-05); Anthropic, [Threat Intelligence Report, September 2026](https://www.anthropic.com/threat-intelligence-report-september-2026)
+- OWASP, [Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) (2025-12-09)
+
+## Changelog
+
+- 2026-12-30: Rewritten as "AI Triage and Investigation" for the 2027 maturity model. Absorbed UC-14 (Agentic Investigation Execution) as the A3 read-only investigation mode and the tool-governance guardrails of retired UC-13 (Natural Language Alert Query). Added Maturity Placement, session routing to UC-12, agent-in-tree handling, untrusted-input contract, trace-backed evidence check, false-escalation and trajectory metrics, buy-versus-build against platform triage agents, and Elastic worked example. Removed auto-escalation from verdicts (reasoner is not the actuator), named EDR products, model family names, and per-vendor status lists (moved to the vendor landscape). Corrected PROMPTFLUX/PROMPTSTEAL attribution to Google GTIG (2025-11-05).

@@ -1,4 +1,4 @@
-# UC-28: Detection Coverage Mapping for Compliance Frameworks
+# UC-28: Compliance Detection Mapping
 
 ## Category
 
@@ -6,81 +6,83 @@ Posture Assessment
 
 ## Summary
 
-Maps existing detection content to compliance control libraries (NIST 800-53 / COSAiS overlays, CSA AI Controls Matrix, ISO 27001 Annex A, PCI DSS 4.0, HIPAA Security Rule, EU AI Act Article 15 logging requirements, sector-specific) and identifies coverage gaps that translate to audit findings or regulatory exposure. Distinct from UC-06 (MITRE ATT&CK posture) — this is regulatory/compliance-mapped, not adversary-mapped. Same scoring methodology, different control library. Produces audit-ready evidence packages and prioritizes detection-engineering work that satisfies multiple regulatory regimes simultaneously.
+Maps existing detection content to compliance control libraries (for example NIST SP 800-53, ISO/IEC 27001 Annex A, CIS Controls, PCI DSS, and the AI-governance instruments that now carry logging and monitoring expectations) and finds the controls that no working detection satisfies. Distinct from [UC-06](06-mitre-attack-posture-scoring.md): UC-06 is adversary-mapped, this is control-mapped, and it reuses UC-06's coverage confidence as operating-effectiveness evidence. AI interprets control prose, judges whether a rule satisfies the control's intent, finds work that clears several regimes at once, and drafts audit evidence. Compliance and legal teams own every final interpretation.
+
+## Maturity Placement
+
+| Field | Value |
+|---|---|
+| DEBMM tier and behavior | Tier 2 -- Understanding and documenting gaps (control-mapped view) |
+| AI delegation ceiling (2027) | A2 Propose -- the model proposes interpretations, satisfaction labels, and evidence packages; compliance or legal approves each before it is used with an auditor. See the [maturity model](../../maturity-model/README.md#axis-2----ai-delegation-level-how-much-of-a-behavior-ai-performs) |
+| Promotion evidence | A1 to A2: on a golden set of control-to-rule judgments signed off by compliance, agreement on full / partial / none is measured; every proposed judgment cites control text and rule logic |
+| Demotion trigger | An auditor or legal reviewer rejects an AI-drafted interpretation that had been approved; citation checks find a control ID or quote not present in the source library |
+| Commodity check | GRC platforms store control libraries and evidence; vendors ship framework dashboards for their own content. What remains to build: judging control intent against rule logic, cross-regime prioritization over your own inventory, and evidence tied to validation results |
 
 ## Problem Statement
 
-Compliance and detection engineering historically operate in different spreadsheets. The compliance team maintains a list of controls (NIST 800-53 AC-2, AC-7, AU-2, etc.) and asks "do we satisfy these?" The detection engineering team maintains a list of rules and asks "do they fire?" Almost no one connects the two with rigor.
+Compliance and detection engineering work from different lists. The compliance team holds controls (NIST 800-53 AU-2, AU-12, SI-4) and asks "do we satisfy these?" The detection team holds rules and asks "do they fire?" Few programs connect the two with rigor, so audits get answered with policy documents rather than evidence that detection operates.
 
-The 2026 regulatory environment makes this gap actionable in three ways:
+Two things raise the stakes for 2027:
 
-1. **NIST IR 8596 Cyber AI Profile** (preliminary draft Dec 2025 / Jan 2026) — explicit "Defend" focus area calling out AI-enabled detection engineering as a controllable domain
-2. **NIST 800-53 COSAiS overlays** (annotated outline Jan 8, 2026; first overlay drafts due Q3 2026) — explicit AI-system control overlays mapped to existing 800-53 controls
-3. **EU AI Act high-risk obligations, now due Dec 2, 2027** -- the June 2026 Digital Omnibus agreement delayed Annex III obligations (Article 15 cybersecurity controls, Article 12 logging) from Aug 2, 2026; penalties up to EUR 15M or 3% of global turnover are unchanged; Article 50 transparency duties were not delayed
+1. **Longstanding regimes want operating evidence, not policy.** PCI DSS 4.0 (requirements 10, 11.5, 12.10), ISO/IEC 27001:2022 (A.8.15 logging, A.8.16 monitoring activities), SOC 2 continuous-control evidence, and sector regimes where they apply all ask for proof that monitoring works over time.
+2. **AI-governance instruments add detection-relevant logging expectations.** The CISA-led joint guidance on agentic AI asks adopters to log agent actions, tool calls, memory use, and inter-agent exchanges, and to hold log-deletion requests for human approval (STANDARD, 2026-04-30/05-01, [Cyber Centre copy](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai)). The NIST Cyber AI Profile splits AI security into Secure, Defend, and Thwart focus areas (STANDARD, preliminary draft 2025-12-16, [NIST IR 8596](https://csrc.nist.gov/pubs/ir/8596/iprd)). NIST's SP 800-53 AI overlays released methodology and predictive-system drafts in December 2026, with an agentic volume planned (STANDARD; project reportedly renamed from COSAiS to COSIS in October 2026, rename UNVERIFIED, [NIST](https://csrc.nist.gov/projects/cosais)). The OWASP Top 10 for Agentic Applications gives a shared risk vocabulary (STANDARD, 2025-12-09, [OWASP](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026)). The current status and deadlines of these instruments and of the EU AI Act are tracked in one place, [Governance Mapping](../../docs/governance-mapping.md); this use case does not restate them.
 
-Plus longstanding regimes that increasingly require evidence not just of policy but of *operational detection*:
-
-- PCI DSS 4.0 (effective March 2025): explicit detection requirements (Req 10, 11.5, 12.10) with audit-of-evidence
-- HIPAA Security Rule § 164.312: technical safeguards including audit controls and integrity monitoring
-- ISO 27001 Annex A controls (notably A.8.16 — monitoring activities; A.8.15 — logging)
-- SOC 2 Type II Common Criteria: continuous-control-monitoring evidence
-- Sector regimes: NERC CIP for utilities, FFIEC IT Examination Handbook for finance, HITRUST CSF for healthcare
-
-The deterministic part — *cataloging* what each framework requires, *querying* whether a rule exists — is structured-data work. The AI-shaped parts are: (a) *interpreting* the natural-language control text to identify the implied detection capability, (b) *judging* whether existing detection content actually satisfies the control intent (not just keyword-matches the description), (c) *prioritizing* detection-engineering work where one new rule satisfies multiple regimes simultaneously, and (d) *generating* audit-ready evidence packages with traceability.
+The deterministic part -- cataloging what each framework requires and querying whether a rule exists -- is structured-data work. The AI-shaped parts are interpreting control prose into an implied detection capability, judging whether a rule satisfies the intent rather than keyword-matching the description, finding work that satisfies several regimes at once, and drafting evidence with full traceability.
 
 ## Prerequisites (What Your SIEM/SOAR Should Already Handle)
 
-- **Detection rule inventory accessible programmatically** with metadata (name, description, MITRE mapping, severity, data source, enabled state).
-- **Compliance control libraries in machine-readable format.** NIST 800-53 (OSCAL/JSON available from NIST), CSA AICM (downloadable), ISO 27001 controls (proprietary — usually internally normalized to a YAML/JSON), PCI DSS 4.0 (PCI Council), EU AI Act Annex III/Article 15 (text). For frameworks not natively machine-readable, build a normalized internal control library.
-- **Regulatory scope definition.** Which controls actually apply to your environment? PCI applies if you process cardholder data; HIPAA if PHI; EU AI Act if you deploy high-risk AI in scope. Without scope clarity, the compliance posture is meaningless.
-- **MITRE ATT&CK to compliance crosswalks** where they exist. NIST has published partial mappings; CIS Controls has extensive ATT&CK mappings. These crosswalks reduce the AI's reasoning load.
-- **[UC-06](06-mitre-attack-posture-scoring.md) per-rule signal quality scores.** Compliance evidence isn't just "rule exists" — it's "rule operates with measured quality." A compliance auditor accepts a Functional rule; an Abandoned rule is a finding.
-- **Audit log retention sufficient to demonstrate operating effectiveness.** Most regulators want evidence over time, not point-in-time snapshots.
+- **Rule inventory accessible programmatically** with name, description, query, ATT&CK mapping, severity, data source, and enabled state. For example, in Elastic, the Detection Rules API or the detection-rules repository.
+- **Normalized control library.** NIST 800-53 in OSCAL, CIS Controls with their ATT&CK mappings, PCI DSS, ISO 27001 (licensed; usually normalized internally to YAML or JSON), and the AI-governance instruments above. Normalization is the bulk of the work and is not an AI task.
+- **Regulatory scope.** Which frameworks and controls apply to the environment is a legal decision recorded as configuration. Without it, the compliance posture is meaningless.
+- **ATT&CK-to-control crosswalks** where published (CIS, NIST). They seed the mapping and reduce the reasoning load.
+- **Coverage confidence from [UC-06](06-mitre-attack-posture-scoring.md).** An auditor accepts a validated Functional rule; an Abandoned or unvalidated rule is a finding.
+- **Validation evidence from [UC-26](../rule-content-engineering/26-continuous-detection-validation.md).** The strongest evidence that a control operates.
+- **Rule provenance and integrity.** Signed commits and an approved change record per rule ([Prerequisite 02](../../prerequisites/02-process-maturity.md)); for AI-drafted rules, the authorship provenance recorded by [UC-18](../rule-content-engineering/18-rule-quality-assessment.md).
+- **Retention long enough to show operating effectiveness.** Regulators want evidence over a period, not a snapshot. For agent logging, the telemetry has to exist for the retention period before any deadline, not start on it.
 
 ## Where AI Adds Value
 
-### 1. Control-Text-to-Detection-Capability Interpretation
+### 1. Control text to detection capability
 
-NIST 800-53 SI-4(2) says: *"The information system employs automated tools to support near real-time analysis of events."* What does this mean for detection content? An LLM reads the control, identifies the implied detection capability (anomaly detection, real-time correlation, automated alerting on defined event categories), and maps to specific detection categories in your inventory.
+NIST 800-53 SI-4(2) asks for "automated tools to support near real-time analysis of events." The model reads the control and proposes the implied capability (automated alerting on defined event categories, correlation across sources, a latency expectation) and the rule categories in the inventory that could provide it. The same intent appears in different words across frameworks; identifying the operative requirement takes reasoning, not keyword search.
 
-This is *not* a simple keyword match. The same intent appears in different language across frameworks, and identifying the operative requirement requires reasoning.
+### 2. Coverage judgment, not existence
 
-### 2. Coverage Judgment (Not Just Existence)
+Given a control's interpreted requirement and a candidate rule, the model proposes full, partial, or no satisfaction with its reasoning:
 
-Given a control's interpreted requirement and a candidate rule, the AI judges whether the rule satisfies the control intent: full, partial, or no satisfaction. Examples:
+- Control requires detection of anomalous authentication; rule detects failed-logon thresholds. **Partial**: one form of anomaly, missing new-device, unusual-location, and compromised-credential patterns.
+- Control requires audit logging of privileged account use; rule fires on new domain admin group membership. **None**: membership change is not use.
 
-- Control requires *"detection of anomalous user authentication patterns"*; rule detects *"failed logon thresholds"*. The AI judges this as **partial** — failed-logon detection is one form of anomaly detection but does not cover impossible travel, unusual hours, or compromised-credential indicators.
-- Control requires *"audit logging for privileged account use"*; rule fires on *"new domain admin group membership"*. The AI judges this as **no satisfaction** — group membership detection is not the same as privileged use logging.
+Every judgment cites the control text, the rule logic, and the reasoning chain, so an auditor can challenge it.
 
-The judgment must be auditable: every assessment cites the specific control text, the rule's logic, and the reasoning chain.
+### 3. Agent-logging controls mapped to telemetry
 
-### 3. Cross-Regime Optimization
+The agentic AI guidance above translates into concrete detection prerequisites: tool-call and action logs for every agent, memory-use records, inter-agent message logs, and an alert when an agent attempts to delete or alter logs. The model maps each expectation to the telemetry layers and rules in [UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md), the agent audit log in [Prerequisite 06](../../prerequisites/06-agent-infrastructure.md), and the AI-stack axis of [UC-06](06-mitre-attack-posture-scoring.md), and flags expectations with no collected telemetry. This is the fastest-growing part of most control libraries and the least covered.
 
-A new detection rule may satisfy NIST 800-53, ISO 27001, and PCI requirements simultaneously. The AI prioritizes detection-engineering backlog by counting cross-regime impact: "Building a privileged-session-recording detection satisfies 7 controls across 4 frameworks. Building a USB-device-mount detection satisfies 2 controls across 2 frameworks." Pure regulatory ROI.
+### 4. Cross-regime prioritization
 
-### 4. Audit Evidence Package Generation
+One well-designed detection often satisfies several controls across several frameworks. The model proposes the controls a candidate detection would satisfy; a deterministic count ranks the backlog. "A privileged-session detection satisfies seven controls across four frameworks; a removable-media detection satisfies two across two."
 
-For each control, the AI generates an audit-ready evidence package: control text, organizational interpretation, detection rules satisfying the control, signal quality scores, sample alert records (redacted), validation status from [UC-26](../rule-content-engineering/26-continuous-detection-validation.md), gap analysis. Auditors can read it; auditors can challenge it; you have the evidence to defend it.
+### 5. Audit evidence packages
 
-### 5. Continuous Compliance Drift Monitoring
+Per control: control text, the organization's approved interpretation, satisfying rules, coverage confidence, validation status, sample alerts (redacted), and gaps. The model assembles and drafts; numbers come from the deterministic sources, and every number is reconciled against them before release.
 
-When a rule is retired, modified, or its quality degrades, the AI surfaces compliance impact: "Rule `windows-priv-account-use` was disabled on 2026-04-12. This rule satisfied NIST 800-53 AU-2(3), AU-12(1), CIS 8.5, and PCI 10.2.1. No replacement detection has been deployed. Compliance gap as of 2026-04-12."
+### 6. Compliance drift
+
+When a rule is retired, modified, or drops a tier, the model explains the compliance impact: "Rule `windows-priv-account-use` was disabled on 2027-02-12. It satisfied NIST 800-53 AU-12(1), CIS 8.5, and PCI DSS 10.2.1. No replacement is deployed. Gap open since 2027-02-12." The trigger is deterministic (a CI hook on rule changes); the explanation is drafted.
 
 ## AI Approach
 
-**Multi-stage reasoning with full citation chain.**
+Multi-stage reasoning with a full citation chain:
 
-1. **Control interpretation pass (LLM)** — Per control, LLM produces structured "what detection capability does this require" record with citation back to control text.
+1. **Control interpretation (LLM):** per control, a structured "required detection capability" record citing the control text.
+2. **Mapping (embedding retrieval plus LLM judgment):** candidate rules per control with full / partial / none labels and reasoning.
+3. **Gap analysis (deterministic):** controls with no rule, only partial coverage, or only Degraded, Abandoned, or unvalidated rules per UC-06.
+4. **Cross-regime prioritization (LLM proposes control matches, deterministic ranking).**
+5. **Evidence packages (LLM drafts, deterministic number reconciliation).**
+6. **Drift (deterministic trigger, LLM explanation).**
 
-2. **Mapping pass (LLM)** — Per control, find candidate rules from inventory by semantic embedding + LLM judgment. Output: control → [matching rules] with confidence and full/partial/no satisfaction labels.
-
-3. **Coverage gap analysis (deterministic)** — Identify controls with no matching rule; controls with only partial coverage; controls satisfied only by Abandoned/Degraded rules.
-
-4. **Cross-regime prioritization (deterministic + LLM)** — Score proposed new detections by count of controls they would satisfy across regimes.
-
-5. **Evidence package generation (LLM)** — Per control or per audit cycle, generate the package with citations and current state.
-
-6. **Drift monitoring (deterministic + LLM)** — Detect rule changes that affect compliance coverage; LLM produces narrative explaining impact.
+Control text and third-party rule descriptions are untrusted input. A citation check rejects any control ID or quote that does not exist in the normalized library; this is how invented identifiers are caught.
 
 ## Data Requirements
 
@@ -88,166 +90,131 @@ When a rule is retired, modified, or its quality degrades, the AI surfaces compl
 
 | Input | Format | Key Fields Used |
 |---|---|---|
-| Detection rule inventory | Platform-native | rule_id, name, description, query, MITRE tags, severity, data source, enabled |
-| NIST 800-53 control library | OSCAL JSON (from NIST) | control_id, control_text, related_controls, withdrawn flag |
-| NIST IR 8596 Cyber AI Profile | NIST publication | Focus areas, subcategory mappings |
-| NIST 800-53 COSAiS overlays | NIST overlay JSON (when published Q3 2026) | Overlay scope, AI-specific control modifications |
-| CSA AI Controls Matrix (AICM) | CSA download | Control IDs, control text, mapping to ISO/NIST/CCM |
-| ISO 27001:2022 Annex A | Internally normalized YAML/JSON | Control IDs (A.5.x – A.8.x), descriptions |
-| PCI DSS 4.0 controls | PCI Council JSON | Requirement IDs, sub-requirements, testing procedures |
-| EU AI Act articles | Text (with internally derived control structure) | Article 15 logging requirements, Annex III scope |
-| Sector frameworks | Various | NERC CIP, FFIEC, HITRUST, etc. as applicable |
-| Signal quality scores | UC-06 output | rule_id → SQS, confidence_tier |
-| Validation status | UC-26 output | rule_id → last_validated, fire_rate, evasion_status |
-| Regulatory scope definition | Internal config | Which frameworks apply to your environment |
-| MITRE ATT&CK ↔ compliance crosswalks | NIST + CIS public mappings | Reduces inference load |
+| Detection rule inventory | Elastic detection rules (TOML or API); Sigma YAML where used | rule_id, name, description, query, ATT&CK tags, severity, data source, enabled |
+| NIST SP 800-53 Rev. 5 | OSCAL JSON | control_id, control_text, related_controls, withdrawn flag |
+| NIST IR 8596 Cyber AI Profile | Publication text, normalized | Focus area (Secure, Defend, Thwart), CSF 2.0 subcategory |
+| NIST SP 800-53 AI overlays | Draft overlay text, normalized (drafts only; re-check status in Governance Mapping) | Overlay scope, control modifications |
+| CISA joint agentic AI guidance | Publication text, normalized | Risk category, logging and approval expectations |
+| OWASP Top 10 for Agentic Applications | Publication text | ASI01-ASI10 categories |
+| CSA AI Controls Matrix | CSA download | Control IDs and text as published (verify each ID against the download) |
+| ISO/IEC 27001:2022 Annex A | Internally normalized YAML or JSON | Control IDs and descriptions |
+| PCI DSS 4.0 | PCI SSC documents, normalized | Requirement and sub-requirement IDs, testing procedures |
+| Sector regimes where in scope | Various | Placeholder `[sector-regime]` in templates |
+| Coverage confidence | UC-06 output | rule_id, Strategy, tier, validated flag |
+| Validation status | UC-26 output | rule_id, last pass, run marker |
+| Regulatory scope | Internal config | Which frameworks and controls apply |
+| ATT&CK-to-control crosswalks | CIS and NIST public mappings | Seed mappings |
 
 ### Outputs
 
-**Per-control coverage assessment:**
+**Per-control coverage assessment** (illustrative; the CSA control ID is a placeholder, not a real identifier):
 
 ```json
 {
   "framework": "NIST_SP_800-53_R5",
   "control_id": "AU-2(3)",
-  "control_text": "Review and update the events selected for logging and what events are logged at organization-defined frequency.",
-  "interpreted_capability": "Periodic review process for which event categories are logged with documented decision rationale; alerting on events that are configured for logging but stop being logged (drift detection).",
+  "control_text": "Review and update the event types selected for logging at an organization-defined frequency.",
+  "interpreted_capability": "Periodic, documented review of logged event types; alerting when an event type configured for logging stops arriving.",
   "satisfaction_assessment": "partial",
   "satisfying_rules": [
     {
-      "rule_id": "drift-monitor-source-silence",
+      "rule_id": "telemetry-source-silence",
       "rule_name": "Data Source Silence Detection",
       "satisfaction_level": "partial",
-      "signal_quality_score": 78,
-      "validation_status": "PASS_2026_04_15",
-      "rationale": "Rule detects when a data source stops emitting events, satisfying the drift-detection portion of AU-2(3). Does not satisfy the periodic-review-and-update portion."
+      "coverage_tier": "Functional",
+      "validation_status": "PASS_2027-02-15",
+      "rationale": "Detects a data source that stops emitting events (the drift portion). Does not cover the periodic review portion."
     }
   ],
-  "gap": "No rule or process satisfies the periodic-review-and-update portion. This is a procedural control requirement; recommend documenting an annual log-source review process owned by detection engineering with evidence captured in the SIEM-config-as-code repo.",
+  "gap": "Periodic review is procedural. Recommend an annual log-source review owned by detection engineering, recorded in the SIEM-config-as-code repository.",
   "cross_regime_impact": [
     {"framework": "ISO_27001_2022", "control": "A.8.16", "satisfaction_level_inherited": "partial"},
     {"framework": "PCI_DSS_4_0", "control": "10.4.2", "satisfaction_level_inherited": "partial"},
-    {"framework": "CSA_AICM", "control": "LOG-04", "satisfaction_level_inherited": "partial"}
+    {"framework": "CSA_AICM", "control": "<control-id>", "satisfaction_level_inherited": "partial"}
   ],
-  "evidence_package_path": "compliance/AU-2-3/evidence-2026-Q2.md"
+  "evidence_package_path": "compliance/AU-2-3/evidence-2027-Q1.md",
+  "approval": {"status": "pending", "required_approver": "compliance"}
 }
 ```
 
-**Cross-regime work prioritization:**
+**Cross-regime backlog** (illustrative):
 
 ```
-=============================================================================
-COMPLIANCE BACKLOG — Q2 2026 PRIORITIZATION
-=============================================================================
+COMPLIANCE BACKLOG -- 2027 Q1 PRIORITIZATION (draft, pending compliance approval)
 
-Top 10 detection work items by cross-regime impact:
+1. Privileged-session detection
+   Satisfies: NIST AU-12(1), AU-12(3); ISO A.8.15, A.8.16; PCI DSS 10.2.1, 10.2.2
+   Frameworks: 3   Controls: 6   Estimated effort: 5 days
+   Clears: 2 prior audit findings
 
-1. Privileged-Session-Recording Detection
-   Satisfies: NIST AU-12(1), AU-12(3); ISO A.8.15, A.8.16; PCI 10.2.1, 10.2.2; HIPAA § 164.312(b); CSA AICM AUD-02
-   Frameworks satisfied: 4
-   Total controls satisfied: 8
-   Estimated effort: 5 days
-   Compliance debt cleared: 2 audit findings (Q1 2026)
-
-2. AI-Agent-Tool-Call Logging (UC-25 dependency)
-   Satisfies: EU AI Act Article 15(1); NIST IR 8596 D-2; CSA AICM AGT-01, AGT-02; ISO 27001:2026 update (when ratified)
-   Frameworks satisfied: 4
-   Total controls satisfied: 5
-   Regulatory deadline: EU AI Act Dec 2, 2027 (Annex III, per the June 2026 omnibus agreement)
-   Estimated effort: 8 days (depends on UC-25 telemetry availability)
-
-[continued for top 10]
+2. AI agent tool-call logging and log-tamper alerting (depends on UC-25 telemetry)
+   Satisfies: CISA agentic AI guidance (log actions, tool calls, memory use;
+              hold log deletion for approval); NIST IR 8596 Secure focus area
+              (crosswalk); EU AI Act record-keeping where in scope
+   Deadline: see docs/governance-mapping.md
+   Estimated effort: 8 days (telemetry availability is the long pole)
 ```
 
-**Audit evidence package (per control):**
-
-```markdown
-# Compliance Evidence: NIST 800-53 AU-12(1)
-
-**Framework:** NIST SP 800-53 R5
-**Control:** AU-12(1) — Audit Record Generation, System-Wide / Time-Correlated Audit Trail
-**Control Text:** "Compile audit records from organization-defined system components into a system-wide (logical or physical) audit trail that is time-correlated to within organization-defined level of tolerance for the relationship between time stamps of individual records in the audit trail."
-
-## Organizational Interpretation
-Detection-engineering operates a SIEM with normalized timestamps (NTP-synchronized to ±100ms), centralized indexing, and cross-source correlation rules. The control is satisfied through (a) deterministic SIEM ingest behavior and (b) the correlation rule catalog.
-
-## Implementing Detection Content
-- [`correlation-rules/tier1-entity-centric/corr_1a_*`](../correlation-rules/tier1-entity-centric/) — Cross-domain entity correlation
-- [`correlation-rules/tier4-meta-correlation/corr_4a_campaign_detection.md`](../correlation-rules/tier4-meta-correlation/corr_4a_campaign_detection.md) — Cross-tenant correlation
-
-## Operating Effectiveness Evidence
-- 47 correlation rules deployed and active as of 2026-04-18
-- Rules generated 2,341 cross-source correlation alerts in past 90 days
-- Last validation pass (UC-26): 2026-04-15 — all rules PASS
-- Signal Quality Score range: 64-92 (all Functional or Strong tier)
-
-## Gaps
-None identified for this control as of 2026-04-18.
-
-## Audit Trail
-- Compliance assessment: 2026-04-18
-- Assessor: Detection Engineering Team
-- Next review: 2026-07-18 (quarterly cadence)
-- Reviewer: Internal Audit
-```
+**Evidence package (per control)** -- a Markdown file per control with control text, approved interpretation, implementing rules and correlation rules (for example, `correlation-rules/tier1-entity-centric/corr_1a_multi_domain_alert_correlation_by_user.md` and `correlation-rules/tier4-meta-correlation/corr_4a_campaign_detection.md` for AU-12(1) time-correlated audit trail), operating evidence (rules active, alerts in period, last validation pass, coverage tiers), gaps, assessor, reviewer, and next review date. All counts are pulled from the SIEM and CI, never written by the model.
 
 ## Implementation Notes
 
-- **Compliance is a structured-text problem.** The hard part is normalizing dozens of frameworks into a single control library. Once normalized, the AI mapping work is mechanical. Invest in the control library structure first.
-- **Don't trust LLM compliance interpretation without legal sign-off.** Mapping a control to a detection capability is a legal/regulatory interpretation. Treat the AI output as a draft. Compliance and legal teams own final interpretations. The AI accelerates; it does not replace.
-- **Auditors care about evidence over claims.** Every assessment must trace back to specific rule IDs, specific control text, specific reasoning. The AI's output is the artifact the auditor reads. Make it complete.
-- **The ATT&CK ↔ compliance crosswalks are starting points, not finished products.** Use them to seed the mapping and reduce LLM workload. Validate against your specific environment.
-- **Cross-regime optimization is the most-overlooked benefit.** Most teams build detections framework-by-framework, repeating work. The cross-regime view exposes that one well-designed detection often satisfies 5+ controls across 3+ frameworks. This is the ROI argument for the use case.
-- **Compliance drift is real.** A rule retired today affects compliance posture today. Wire UC-28 into your detection-as-code lifecycle so disabling a rule triggers a compliance impact check.
-- **EU AI Act Article 15 specifically requires logging.** If your environment includes high-risk AI systems under Annex III, the delayed deadline (Dec 2, 2027, provisional pending Official Journal publication) is still a hard date, and the retention period must be running before it. Combine this use case with [UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md) for the AI-agent telemetry side.
+- **Normalize the control library first.** Once normalized, mapping is mechanical. Most teams stall here, not on the AI.
+- **Legal sign-off is not optional.** Mapping a control to a capability is a regulatory interpretation. The model drafts; compliance and legal decide.
+- **Evidence over claims.** Every assessment traces to rule IDs, control text, and reasoning. The evidence package is what the auditor reads.
+- **Crosswalks are seeds.** CIS and NIST ATT&CK mappings reduce the model's workload but must be validated against the environment.
+- **Wire drift into detection-as-code.** Disabling or editing a rule in the repository triggers a compliance impact check in CI. In Elastic, rule changes via the detection-rules repository or the Detection Rules API are the trigger point.
+- **Do not maintain regulatory dates here.** Link to [Governance Mapping](../../docs/governance-mapping.md); when a date changes it changes in one place.
+- **SOC AI is usually not itself a high-risk system** under the EU AI Act's Annex III; the impact on detection teams is mainly vendor obligations and logging expectations (PREDICTED relevance, per the standards research summarized in the [2027 Research Review](../../docs/2027-research-review.md)). Map agent-logging controls anyway: the same telemetry is needed for detection.
 
 ## Dependencies
 
-- **Prerequisite — Pillar 1 (Data Foundations)**: Compliance evidence requires telemetry. Missing log sources are missing evidence.
-- **Prerequisite — Pillar 5 (Metrics & Feedback)**: Per-rule signal quality scores from UC-06 are required for "operating effectiveness" claims.
-- [UC-06: MITRE ATT&CK Posture Scoring](06-mitre-attack-posture-scoring.md) — Same scoring methodology applied to a different control taxonomy.
-- [UC-26: Continuous Detection Validation](../rule-content-engineering/26-continuous-detection-validation.md) — Validation evidence is the strongest audit evidence.
-- [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — EU AI Act Article 15 logging requires agent telemetry.
-- [UC-31: Detection Content Provenance](../rule-content-engineering/31-detection-content-provenance.md) — Audit evidence depends on rule provenance and integrity.
+- [Prerequisite 01: Data Foundations](../../prerequisites/01-data-foundations.md) -- missing log sources are missing evidence.
+- [Prerequisite 02: Process Maturity](../../prerequisites/02-process-maturity.md) -- rule signing and change records.
+- [UC-06: Detection Coverage Confidence](06-mitre-attack-posture-scoring.md) -- operating-effectiveness evidence.
+- [UC-26: Continuous Detection Validation](../rule-content-engineering/26-continuous-detection-validation.md) -- validation evidence.
+- [UC-25: AI Agent, MCP, and Coding-Agent Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) -- agent telemetry for AI-governance controls.
+- [UC-18: Detection Review Gate for AI-Era Content](../rule-content-engineering/18-rule-quality-assessment.md) -- AI-authorship provenance.
 
 ## Complexity Assessment
 
 | Dimension | Rating | Notes |
 |---|---|---|
-| Data engineering | Medium | Normalizing control libraries is the bulk of the work. Once done, integration with rule inventory is straightforward. |
-| AI/ML complexity | Medium | LLM prompting with structured outputs and citation requirements. No fine-tuning. |
-| Integration effort | Medium-High | Touches detection-as-code repo, SIEM rule inventory, GRC tooling, audit workflow. Multi-team. |
-| Overall | **Medium-High** | The AI part is straightforward; the organizational integration with compliance and audit is where most teams stall. |
+| Data engineering | Medium | Normalizing control libraries is most of the work |
+| AI/ML complexity | Medium | Structured prompting with citations and a citation checker; no fine-tuning |
+| Integration effort | Medium-High | Detection-as-code repository, SIEM rule inventory, GRC tooling, audit workflow; several teams |
+| Overall | **Medium-High** | The AI part is straightforward; the organizational integration with compliance and audit is where teams stall |
 
 ## Real-World Considerations
 
-- **Compliance teams have not heard of MITRE ATT&CK** — and detection engineering teams have not heard of NIST AU-12(1). The bridge between the two languages is the single highest-value soft outcome of this use case. Run shared workshops between DE and compliance to validate the AI mappings.
-- **GRC platforms (ServiceNow IRM, MetricStream, LogicGate, OneTrust) are the consumers of the evidence packages.** Output should be deployable into the GRC tool's structure. Plan integration up front.
-- **Audit cycles are slow but binding.** A finding written into an audit report in March affects budget and headcount in October. Detection-engineering teams that ignore compliance findings create operational risk. The cross-regime view helps prioritize.
-- **EU AI Act remains the most consequential milestone for SOC compliance, one year later than planned.** If your organization deploys AI systems classified as high-risk under Annex III (and many SOC AI deployments may approach this category), the Article 15 cybersecurity and logging controls become enforceable Dec 2, 2027 under the June 2026 omnibus agreement. The penalties are large enough to be material. NIST's COSAiS agent overlays were still undrafted in September 2026; the EU DORA supervisors' July 2026 frontier-AI statement tells financial entities to inventory AI assets and put AI into the SOC and red team, under a regime that is already enforceable.
-- **Sector regulators are catching up to AI.** Financial services (OCC, FRB), healthcare (HHS), critical infrastructure (CISA) are all publishing AI-specific guidance in 2026. The framework library will grow; design for that.
-- **Avoid compliance theater.** A detection rule that satisfies a control on paper but doesn't fire in practice is worse than no rule, because it gives false assurance. Tie compliance evidence to UC-26 validation results — a control is satisfied only by rules that actually function.
+- **Two vocabularies.** Compliance teams rarely know ATT&CK; detection teams rarely know AU-12(1). Joint workshops to review the AI mappings are the most valuable soft outcome.
+- **GRC platforms consume the output.** Shape evidence packages to the GRC tool's structure from the start.
+- **Audit cycles are slow but binding.** A finding written in one quarter drives budget two quarters later. The cross-regime view helps prioritize.
+- **Avoid compliance theater.** A rule that satisfies a control on paper but does not fire is worse than none because it creates false assurance. A control is satisfied only by rules that pass UC-26 validation.
+- **The AI-governance library will keep growing.** Several instruments are still drafts. Design the normalized library for frequent additions and record the draft or final status of each source.
 
 ## Related Use Cases
 
-- [UC-06: MITRE ATT&CK Posture Scoring](06-mitre-attack-posture-scoring.md) — Same methodology, different taxonomy
-- [UC-26: Continuous Detection Validation](../rule-content-engineering/26-continuous-detection-validation.md) — Validation evidence underpins audit defensibility
-- [UC-25: AI Agent & MCP Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) — Source of evidence for EU AI Act Article 15 logging
-- [UC-31: Detection Content Provenance](../rule-content-engineering/31-detection-content-provenance.md) — Auditors care about who authored, signed, and modified each control-satisfying detection
-- [UC-22: Detection Program Health Reporting](../strategic/22-detection-program-health-reporting.md) — Compliance posture rolls up into program health narrative
-- [Governance Mapping](../../docs/governance-mapping.md) -- the 2026 guidance table (CISA agentic AI, US executive order, DORA, OWASP Agent Control Standard) and the EU AI Act status.
+- [UC-06: Detection Coverage Confidence](06-mitre-attack-posture-scoring.md) -- same evidence, adversary taxonomy.
+- [UC-22: Detection Program Maturity Assessment and Reporting](../strategic/22-detection-program-health-reporting.md) -- compliance posture rolls into the leadership report.
+- [UC-25: AI Agent, MCP, and Coding-Agent Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) -- telemetry and rules for agent-logging controls.
+- [UC-26: Continuous Detection Validation](../rule-content-engineering/26-continuous-detection-validation.md) -- validation underpins audit defensibility.
+- [Governance Mapping](../../docs/governance-mapping.md) -- regulatory status, dates, and per-use-case governance artifacts.
 
 ## References
 
-- NIST, [SP 800-53 Rev. 5](https://csrc.nist.gov/publications/detail/sp/800-53/rev-5/final) — Control library
-- NIST, [IR 8596 Cybersecurity Framework Profile for AI (Preliminary Draft)](https://csrc.nist.gov/pubs/ir/8596/iprd) — Cyber AI Profile
-- NIST, [Control Overlays for Securing AI Systems (COSAiS)](https://csrc.nist.gov/projects/cosais) — 800-53 AI overlays
-- Cloud Security Alliance, [AI Controls Matrix (AICM)](https://cloudsecurityalliance.org/artifacts/ai-controls-matrix) — 2026 CSO Award winner
-- ISO/IEC, [27001:2022](https://www.iso.org/standard/27001) — Information security management systems
-- ISO/IEC, [42001:2023](https://www.iso.org/standard/42001) — AI management systems (CrowdStrike Charlotte AI 2026 certification reference)
-- PCI Security Standards Council, [PCI DSS 4.0](https://www.pcisecuritystandards.org/document_library/) — Payment card industry
-- HHS, [HIPAA Security Rule](https://www.hhs.gov/hipaa/for-professionals/security/index.html) — Healthcare
-- European Union, [AI Act (Regulation 2024/1689)](https://artificialintelligenceact.eu/) — Article 15, Annex III
-- Help Net Security, [EU AI Act AI agent logging requirements (April 2026)](https://www.helpnetsecurity.com/2026/04/16/eu-ai-act-logging-requirements/)
-- CIS, [Critical Security Controls v8 — ATT&CK Mapping](https://www.cisecurity.org/controls/cis-controls-list)
-- NIST, [OSCAL — Open Security Controls Assessment Language](https://pages.nist.gov/OSCAL/) — Machine-readable control format
+- NIST, [SP 800-53 Rev. 5](https://csrc.nist.gov/publications/detail/sp/800-53/rev-5/final) -- control library. STANDARD
+- NIST, [IR 8596 Cyber AI Profile, preliminary draft](https://csrc.nist.gov/pubs/ir/8596/iprd) (2025-12-16). STANDARD
+- NIST, [SP 800-53 AI overlays project (COSAiS)](https://csrc.nist.gov/projects/cosais) -- status and reported rename per project page; UNVERIFIED. STANDARD
+- CISA and partners, [Careful Adoption of Agentic AI Services](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai) (2026-04-30/05-01; Cyber Centre copy). STANDARD
+- OWASP, [Top 10 for Agentic Applications](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026) (2025-12-09). STANDARD
+- Cloud Security Alliance, [AI Controls Matrix](https://cloudsecurityalliance.org/artifacts/ai-controls-matrix)
+- ISO/IEC, [27001:2022](https://www.iso.org/standard/27001) and [42001:2023](https://www.iso.org/standard/42001)
+- PCI Security Standards Council, [PCI DSS 4.0 document library](https://www.pcisecuritystandards.org/document_library/)
+- European Union, [AI Act (Regulation 2024/1689)](https://artificialintelligenceact.eu/) -- status in Governance Mapping
+- CIS, [Critical Security Controls](https://www.cisecurity.org/controls/cis-controls-list) -- includes ATT&CK mappings
+- NIST, [OSCAL](https://pages.nist.gov/OSCAL/) -- machine-readable control format
+
+## Changelog
+
+- 2026-12-30: Updated for the 2027 model. Added Maturity Placement (Tier 2, A2). Regulatory status and dates moved out to docs/governance-mapping.md (linked, not restated). Added the agent-logging control mapping (CISA joint guidance, NIST IR 8596, SP 800-53 AI overlays, OWASP agentic risks) and a citation check for control IDs. Removed unverified identifiers (NIST IR 8596 "D-2", CSA AICM "AGT-01/AGT-02/LOG-04/AUD-02", "ISO 27001:2026"), vendor award and certification mentions, the sector-implying example backlog, and the claim that SOC AI is likely Annex III high-risk. Provenance now points to Prerequisite 02 (signing) and UC-18 (AI authorship); UC-31 was merged.

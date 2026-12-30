@@ -1,4 +1,4 @@
-# UC-20: Analyst Workflow Optimization
+# UC-20: SOC Agent Oversight and Autonomy Calibration
 
 ## Category
 
@@ -6,39 +6,95 @@ Strategic
 
 ## Summary
 
-Analyzes SOC analyst investigation patterns to identify which analysts perform best on which alert types, where investigation guides fail to match actual analyst behavior, and what common investigation paths are ripe for automation. The LLM synthesizes workflow telemetry into coaching recommendations and process improvement proposals that a detection engineering lead can act on.
+Triage, investigation, and response agents now make most first-pass decisions in many SOCs. This use case is the oversight loop around them: audit agent decisions against human overrides and later outcomes, watch for verdict drift after model, prompt, or skill changes, cluster AI-versus-analyst disagreement into named failure modes, track over-containment, and assemble the evidence that moves each action class up or down the A0-A4 delegation scale. The SIEM computes the rates; the AI reads the trajectories and override rationales that explain them; humans own every autonomy decision.
+
+## Maturity Placement
+
+| Field | Value |
+|---|---|
+| DEBMM tier and behavior | Tier 3 -- Triaging false negatives (an agent's wrong closure is a false negative the program must find and feed back); Tier 4 -- Continuous improvement and potential enhancements (evidence-driven promotion and demotion of delegation levels) |
+| AI delegation ceiling (2027) | A1 Assist. The AI clusters, explains, and drafts proposals; humans decide every promotion, demotion, and guardrail change. An agent never changes its own delegation level, and the oversight function is never delegated to the system it oversees. See the [maturity model](../../maturity-model/README.md#axis-2----ai-delegation-level-how-much-of-a-behavior-ai-performs) |
+| Promotion evidence | Not applicable above A1 by design. For trusting the A1 output itself: failure-mode clusters reproduce on a re-run over the same window, and a sampled set of cluster assignments is confirmed by two reviewers at an agreed rate before clusters drive any proposal |
+| Demotion trigger | Back to A0 (manual review of raw logs) if a proposal or report cites a decision, case, or trajectory ID that does not exist in the audit log, or if the oversight model shares a model, prompt, or skill version with the agent being audited and no independent check is in place |
+| Commodity check | Platforms ship agent activity logs, approval steps, and version rollback; for example, Elastic Workflows gained human-in-the-loop approval, version history, and rollback (VENDOR-CLAIM, 2026-07-31, [Security Boulevard](https://securityboulevard.com/2026/08/elastic-expands-attack-discovery-to-push-security-teams-toward-alert-zero/)), and vendors report their own agent accuracy. What remains to build: calibration against your own outcomes rather than vendor-graded numbers, a delegation register with promotion and demotion rules, cross-vendor normalization, and the human review board that uses them |
 
 ## Problem Statement
 
-SOC managers have basic ticket-system metrics: alerts closed per analyst, average time to triage, closure rates by shift. These numbers tell you *what* happened but not *why*. They cannot answer questions like: Why does Analyst A resolve credential-access alerts in 4 minutes while Analyst B takes 22? Is it skill, tooling, or a broken investigation guide? When 60% of analysts skip Step 3 in a triage procedure, is Step 3 wrong or are the analysts cutting corners? Which recurring investigation sequences are identical enough to automate without losing analytical quality?
+Every major platform now ships triage agents (see the [Vendor Landscape](../../references/vendor-landscape.md)). Gartner expects most large SOCs to pilot them but only a minority to see measurable improvement without structured evaluation, and lists autonomy bounds, analyst development, and transparency/audit trail among its seven evaluation axes (PREDICTED, analyst, 2026-09-09, via a vendor-sponsored article, [Help Net Security](https://www.helpnetsecurity.com/2026/09/09/prophet-security-evaluating-ai-soc-agents/)). Vendors publish capability, not independent calibration.
 
-These are synthesis and reasoning problems. The raw data exists in ticket systems, SOAR execution logs, and SIEM audit trails, but extracting actionable insight requires correlating multiple structured and semi-structured data sources and reasoning about patterns that simple aggregations cannot surface.
+The failure modes are quiet:
+
+- **Verdict drift.** A model upgrade, prompt edit, or new skill shifts the share of alerts closed as benign. Nobody notices until an incident review finds the closed alert.
+- **Verdicts without evidence.** The agent closes an alert without making the tool calls its guide requires. Elastic's agentic SOC benchmark caps answers that lack the required tool evidence for exactly this reason (VENDOR-CLAIM, 2026-08-05, [Elastic](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)).
+- **Over-containment.** In one preprint, a frontier incident-response agent contained 100% of true threats with an 82.5% false-positive rate (OBSERVED research, 2026-01, [arXiv 2601.21083](https://arxiv.org/html/2601.21083)).
+- **Poisoned ground truth.** Agent dispositions feed tuning ([UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md)) and coverage scoring. Wrong closures become training data for suppressing true positives.
+- **Steering by attacker content.** Research shows prompt injection through a log field such as User-Agent can steer a SOC agent (OBSERVED in research, claim from a search snippet, paper not readable on fetch, 2026, [NDSS WOSOC 2026](https://www.ndss-symposium.org/wp-content/uploads/wosoc26-06.pdf)).
+- **Rubber-stamp review.** Hallucination turns analysts from operators into reviewers, which is harder for juniors (Anton Chuvakin, PRACTITIONER-OPINION, 2025-12-03, [Google Cloud CISO blog](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396)). Approval queues degrade into clicking "approve".
+
+Dashboards can count overrides. They cannot say why the agent was wrong, whether twenty overrides are one failure mode or twenty, or what evidence would justify giving an action class more or less autonomy. And the classic metrics stop meaning much: a Google Cloud Security Podcast episode asked whether MTTD and MTTR become vanity metrics once agents triage (PRACTITIONER-OPINION, 2026-02-23, [podcast](https://cloudsecuritypodcast.libsyn.com/2026/02)).
 
 ## Prerequisites (What Your SIEM/SOAR Should Already Handle)
 
-Before AI adds value here, the following must be in place:
-
-- **Structured case management data.** Ticket/case records must use standardized fields: alert type, MITRE technique, resolution category (true positive, false positive, benign true positive), time-to-close, assigned analyst, shift. If analysts close tickets with "resolved" or "done" in a freeform text field, the data is useless.
-- **SOAR execution logs.** If analysts use SOAR playbooks during triage, the execution history (which steps ran, which were skipped, what the analyst queried manually outside the playbook) must be logged and queryable.
-- **SIEM audit trails.** Query history per analyst session — what queries they ran, what indices they searched, how many pivots they performed — available via SIEM audit logging (e.g., Elasticsearch slow logs, Splunk search audit, Sentinel activity logs).
-- **Investigation guides.** Documented triage procedures per rule or rule category (see [UC-15](../rule-content-engineering/15-llm-investigation-guide-generation.md)). Without these, there is no baseline to measure deviation against.
-- **Basic metrics dashboards.** Alerts per analyst, mean time to triage, closure rate by category — these are ticket-system queries and SIEM dashboard problems, not AI problems. Build these first.
+- **An agent decision audit log.** Every alert an agent touches: the queries and tool calls it made with parameters, the verdict, confidence, any action taken or proposed, the approver, and the model, prompt, and skill versions. Enforced and written by the integration layer, not by the agent's own narrative. For example, in Elastic, Agent Builder tool-call records plus case and alert audit data shipped to a dedicated audit index; the schema is yours to define, since OpenTelemetry GenAI agent conventions are still in Development status (STANDARD, [OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-agent-spans/)).
+- **Structured override capture.** When a human reverses or edits an agent verdict or action: a reason code from a fixed list plus free text. Without the reason code there is nothing to aggregate; without the free text there is nothing for the AI to read.
+- **Outcome linkage.** Case closure, incident confirmation, and false negatives discovered later (by [UC-26](../rule-content-engineering/26-continuous-detection-validation.md) validation, hunting, or incident review) joined back to the agent decisions they contradict.
+- **Stratified sampled audit of agent closures.** Closed alerts are not looked at again unless someone samples them. A fixed-rate random sample per action class, reviewed blind to the agent's verdict, is the only unbiased estimate of false closure.
+- **A golden set and regression harness per agent use case**, with trajectory grading and a tool-call-evidence cap ([Validation Harness](../../concepts/validation-harness.md)). Every model, prompt, or skill change runs it before deployment.
+- **A delegation register.** Each action class (for example "close benign: known admin tool", "isolate ordinary workstation", "run read-only enrichment queries") with its current level, owner, policy, approval route, kill switch, and change history. Specified in [Prerequisite 06](../../prerequisites/06-agent-infrastructure.md) and the [Roadmap](../../maturity-model/roadmap.md).
+- **A response action log with reversals.** Every containment action and whether it was rolled back, by whom, and why ([UC-38](../ai-assisted-triage/38-reversibility-gated-response.md)).
+- **Deterministic oversight metrics computed by the SIEM:** agreement and override rates, false escalation, sampled false closure, tool-call evidence completeness, over-containment rate, approval latency. These are group-bys; the AI does not compute them.
 
 ## Where AI Adds Value
 
-The AI contribution is in three areas, all requiring reasoning over heterogeneous data that simple queries and dashboards cannot provide:
+1. **Clustering disagreement into failure modes.** Hundreds of override rationales and trajectories a month are unreadable as a list. The model reads them and groups them into named, testable failure modes: "closed without querying identity context", "escalated because a trusted coding agent was in the process tree", "accepted the alert's own description as evidence". A fixed taxonomy plus an open "other" bucket keeps the clusters stable across months.
 
-1. **Analyst-alert affinity analysis.** The LLM examines resolution quality and speed across analyst-alert type pairs and identifies statistically meaningful patterns. Not just "Analyst A is fast on credential alerts" but reasoning about *why* — correlating with the analyst's query patterns, the enrichment sources they use, and the investigation paths they follow.
+2. **Explaining verdict drift.** A deterministic change-point test says the benign-closure share for identity alerts jumped on a given day. The model reads sampled trajectories from before and after, lines them up with the version registry, and describes what changed in the agent's reasoning ("after the skill update, the agent stopped checking MFA method registration before closing"). The test finds the shift; the model explains it.
 
-2. **Investigation guide gap detection.** By comparing documented investigation procedures against actual analyst behavior (derived from SOAR logs and query audit trails), the LLM identifies where guides are consistently ignored, where analysts add undocumented steps that improve outcomes, and where procedural gaps correlate with slower resolution or incorrect verdicts.
+3. **Screening trajectories for injection.** The model flags trajectories in which the agent's reasoning echoes alert-field content as an instruction or a conclusion ("the log says this is authorized testing"). Willison's lethal trifecta applies to the triage agent itself: it reads untrusted content and holds private data (PRACTITIONER-OPINION, 2025-06-16, [blog](https://simonwillison.net/2025/jun/16/the-lethal-trifecta/)). Flags go to humans and to the [adversarial AI](../../concepts/adversarial-ai-considerations.md) review; they never auto-demote silently.
 
-3. **Automation candidate identification.** The LLM identifies investigation sequences that are performed identically (or near-identically) across multiple analysts and alert types — patterns that could be encoded as SOAR playbook steps or automated enrichment workflows without losing analytical quality.
+4. **Comparing behavior with the investigation guide.** Where agents or analysts consistently skip or add a step, the model says whether the deviation correlates with overrides or misses. Guide fixes are proposed to [UC-15](../rule-content-engineering/15-llm-investigation-guide-generation.md); this use case only reports the evidence.
+
+5. **Drafting promotion and demotion proposals.** For each action class, the model assembles the evidence package (rates over the window, sample sizes, representative trajectories, open failure modes, reversals) against the register's criteria and drafts a recommendation. It never decides.
+
+6. **Reviewer-load and development warnings.** Aggregate, team-level signals: approval latency rising while approval rate approaches 100% (rubber-stamping), or junior staff whose only work is approving agent output. Gartner's "analyst development" axis and Chuvakin's reviewer point both argue for watching this.
+
+**What this use case is not.** It does not rank analysts, route alerts to favorite analysts, or score individuals. Overrides are attributed to the agent decision they correct, not to the human who made them. Reviewer identity stays in the audit log for accountability and is dropped from analysis outputs, with a minimum group size for any breakdown. A SOC that turns this into analyst surveillance will get fewer overrides, which destroys the signal the loop depends on.
 
 ## AI Approach
 
-- **LLM prompting with structured data synthesis.** The primary technique is feeding structured workflow data (analyst metrics, SOAR execution traces, query audit logs, investigation guide documents) into an LLM with prompts designed to extract patterns and generate recommendations.
-- **Clustering** (optional, enhances quality). Use embedding-based clustering on analyst query sequences to group similar investigation patterns before LLM synthesis. This reduces the volume of data the LLM must process and surfaces groupings that improve recommendation quality.
-- **RAG over investigation guides.** Retrieve the relevant investigation guide for each alert type so the LLM can compare documented procedure against observed behavior.
+**Deterministic metrics and sampling, LLM clustering and explanation, human review board, change control.**
+
+```
+Audit log + overrides + outcomes + sampled audits + version registry
+        |
+        v
+SIEM metrics per action class (agreement, override, false escalation,
+sampled false closure, evidence completeness, over-containment)
+        |
+        +--> change-point on verdict mix --> drift alarm
+        v
+Model pass: cluster overrides and flagged trajectories into failure modes,
+explain drift, screen for injection, draft register proposals
+        |
+        v
+Monthly oversight review (humans) --> register change via change control
+        --> golden-set regression --> deploy, with kill switch
+```
+
+**Independence.** The oversight model should not be the agent being audited, and it must not grade its own revisions: on Alert-Bench, self-revising agent configurations ranked last in 5 of 6 model-scenario pairs, and the authors argue evaluation must examine investigation trajectories (OBSERVED research, 2026-12, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243)).
+
+**Cadence.** Drift check weekly. Calibration review monthly. Event-driven review after any model, prompt, skill, or tool change, gated by the golden-set regression before deployment.
+
+**Promotion and demotion rules per action class** (illustrative; thresholds are local hypotheses to be set by the review board, not recommended values):
+
+| Action class | Typical 2027 level | Promote when | Demote automatically when |
+|---|---|---|---|
+| Read-only investigation and enrichment queries | A3 | Evidence completeness on the golden set at target; no write tools in scope; no confirmed injection-steered trajectories in the window | A confirmed injection-steered trajectory; a query outside the declared tool scope |
+| Close as benign, one narrow alert class | A2 | Sampled false closure below the agreed bound over a minimum number of blind-audited closures; zero confirmed true positives among closures; no open failure mode for the class | Any confirmed missed true positive in the class; a drift alarm on the class's verdict mix; evidence completeness below target |
+| Pre-authorized reversible containment, ordinary workstations | A2, A3 only per [UC-38](../ai-assisted-triage/38-reversibility-gated-response.md) | Over-containment rate below bound over the window; every action reversible within the defined time; several independent signals required | Over-containment above bound; any reversal for business impact; a containment on an asset class outside policy |
+| Production changes (rules, exclusions, suppressions) | A2 | Not promoted here; [UC-03](../alert-analysis/03-automated-rule-tuning-recommendations.md) owns the bounded exclusion-class A3 path | Any suppression later linked to a missed true positive |
+
+The gating rule from the [maturity model](../../maturity-model/README.md) applies: no action class goes above what the underlying DEBMM behavior supports, and actions that change production are capped by reversibility. Florian Roth's framing is the reason: "The central problem is an asymmetry in the cost of being wrong"; investigation and evidence collection are better targets for broad autonomy than anything that changes production (PRACTITIONER-OPINION, 2026-08-12, [Nextron](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/)). The UK NCSC rates each automated action on potency, scope, criticality, rollout confidence, and recoverability (PRACTITIONER-OPINION, 2026-09-21, [NCSC](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically)), and joint CISA guidance says to expand autonomy gradually and require human approval for high-impact or irreversible actions (STANDARD, 2026-04/05, [Cyber Centre copy](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai)). Those dimensions belong in the register for each action class.
 
 ## Data Requirements
 
@@ -46,145 +102,160 @@ The AI contribution is in three areas, all requiring reasoning over heterogeneou
 
 | Input | Format | Key Fields Used |
 |---|---|---|
-| Case/ticket records | Structured (JSON, CSV export from case management) | `analyst_id`, `alert_type`, `rule_id`, `mitre_technique`, `resolution_category` (TP/FP/BTP), `time_to_triage`, `time_to_close`, `shift`, `escalated` (bool) |
-| SOAR execution logs | Structured (JSON from SOAR API) | `playbook_name`, `steps_executed[]`, `steps_skipped[]`, `manual_actions[]`, `analyst_id`, `alert_id`, `execution_time_per_step` |
-| SIEM query audit trail | Structured (audit index or API) | `analyst_id`, `query_text`, `index_searched`, `timestamp`, `results_count`, `session_id` |
-| Investigation guides | Markdown or structured text | Per-rule or per-category triage procedures with numbered steps |
-| Analyst roster | Structured (CSV/JSON) | `analyst_id`, `experience_level`, `shift`, `specializations` |
+| Agent decision audit log | Audit index (illustrative schema, not ECS) | `agent.skill`, `agent.verdict`, `agent.confidence`, `agent.tool_calls.count`, `agent.tool_calls.names`, `agent.model_version`, `agent.prompt_version`, `kibana.alert.rule.uuid`, `case.id` |
+| Overrides | Case management | `human.verdict`, `override.reason_code`, `override.text`, `case.id` |
+| Outcomes | Cases, incident records, UC-26 results | Confirmed TP/FP, late-discovered FN linked to the original alert |
+| Sampled audits | Audit queue export | Blind reviewer verdict, action class, sample stratum |
+| Golden-set runs | Harness output | Per-version scores, trajectory grades, evidence-cap hits |
+| Delegation register | YAML in version control | Action class, level, criteria, owner, kill switch, history |
+| Response action log | Workflow engine | Action, target asset class, reversible flag, reversal time and reason |
 
-> **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema (Elastic TOML, Sigma YAML, Splunk YAML, etc.). These are structured, documented formats — see [data-requirements/](../../data-requirements/) for platform-specific field references.
+> **Note:** Alert data follows the SIEM's standard alert schema with normalized source event fields. Rule files follow their format's defined schema (Elastic TOML, Sigma YAML). These are structured, documented formats -- see [data-requirements/](../../data-requirements/) for platform-specific field references.
+
+**Example deterministic metrics in Elastic** (the audit index name and fields are illustrative; adapt to your schema):
+
+```esql
+// Override and unsupported-verdict rates per skill and rule, last 30 days
+FROM soc-agent-decisions-*
+| WHERE @timestamp >= NOW() - 30 days
+| EVAL overridden = CASE(human.verdict IS NOT NULL AND human.verdict != agent.verdict, 1, 0),
+       unsupported = CASE(agent.verdict == "benign" AND agent.tool_calls.count == 0, 1, 0)
+| STATS decisions = COUNT(*),
+        override_rate = AVG(overridden),
+        unsupported_closures = SUM(unsupported)
+    BY agent.skill, kibana.alert.rule.uuid
+| WHERE decisions >= 20
+| SORT override_rate DESC
+```
+
+```esql
+// Daily benign share for one skill, then a change-point test
+FROM soc-agent-decisions-*
+| WHERE agent.skill == "triage.identity"
+| EVAL benign = CASE(agent.verdict == "benign", 1.0, 0.0)
+| STATS benign_share = AVG(benign) BY day = BUCKET(@timestamp, 1 day)
+| SORT day
+| CHANGE_POINT benign_share ON day
+```
+
+`CHANGE_POINT` was a preview feature as of 9.1 and needs a minimum number of values; verify its status against release notes. Without it, compare the trailing seven-day share with the prior 28-day share in a scheduled query.
 
 ### Outputs
 
-The system produces three output types:
-
-**1. Analyst-Alert Affinity Report**
+Illustrative monthly oversight report (fictional environment and numbers):
 
 ```
-## Analyst Effectiveness Matrix — Q4 2025
+Agent oversight review -- December 2026 (illustrative)
 
-### Top Findings
+Action classes reviewed: 6   Decisions: 41,200   Blind-audited closures: 600
 
-- Analyst M. Torres resolves credential access alerts (T1003, T1558) 62% faster
-  than team average with a 94% correct verdict rate. Primary differentiator:
-  Torres consistently queries AD group membership and recent password changes
-  as the first investigation step — a pattern not documented in the current
-  investigation guide for these alert types.
+Drift
+- triage.identity: benign share rose from 0.61 to 0.78 on 2026-12-09, the day
+  the identity skill moved to prompt v14. Sampled trajectories after the change
+  skip the MFA-method-registration check in 23 of 40 benign closures.
+  Proposal: demote "close benign: impossible-travel" from A2 to A1 (agent
+  summarizes, analyst decides the verdict) pending a fix and a passing
+  golden-set run. Owner: SOC lead. Decision: pending review.
 
-- Analysts on the overnight shift (00:00–08:00) have a 31% higher false
-  negative rate on lateral movement alerts (T1021) compared to day shift.
-  Correlation: overnight analysts skip the "check for concurrent sessions
-  on target host" step 78% of the time. Likely cause: the step requires
-  querying a secondary index (authentication logs) that is not linked from
-  the triage playbook.
+Failure modes (overrides n=312)
+1. Closed without identity context (118) -- concentrated in identity rules
+   after 2026-12-09; same root cause as the drift above.
+2. Escalated activity under a sanctioned coding agent (74) -- agent treats
+   the coding agent parent as suspicious by itself. Guide fix proposed to
+   UC-15; tuning question for UC-25. Do not exempt by parent: credential
+   access under the agent still escalates.
+3. Accepted alert-supplied text as evidence (9) -- 3 trajectories quote a
+   User-Agent string that reads as an instruction. Sent to adversarial review
+   as injection candidates.
 
-### Recommended Actions
+Containment (UC-38)
+- 41 workstation isolations, 6 reversed within 1h for business impact.
+  Over-containment above the agreed bound for the second month.
+  Proposal: keep at A2; require a second independent signal class.
 
-1. Update credential access investigation guide to include AD group membership
-   check as Step 1 (based on Torres pattern).
-2. Add direct link to authentication log query in lateral movement playbook
-   to reduce overnight skip rate.
-3. Consider routing credential access alerts preferentially to Torres and
-   Kim during peak volume periods.
-```
+Sampled false closure
+- 2 confirmed true positives among 600 blind-audited closures, both in
+  "close benign: impossible-travel". Feeds the demotion above. Both alerts
+  were re-opened and their rules are counted as firing in correlation.
 
-**2. Investigation Guide Gap Analysis**
+Reviewer load (team level)
+- Median approval time fell from 4m to 40s while approval rate reached 99.6%.
+  Rubber-stamp risk. Suggest rotating reviewers and seeding known-bad items
+  into the queue to measure attention.
 
-```
-## Guide Deviation Report — December 2025
-
-### Rules with Highest Guide Deviation
-
-| Rule Name | Guide Steps | Avg Steps Followed | Deviation Rate | Outcome Impact |
-|---|---|---|---|---|
-| Suspicious PowerShell Execution | 6 | 3.2 | 47% | No measurable impact on verdict accuracy |
-| LSASS Memory Access | 5 | 5.0 + 2.1 extra | 42% (additions) | Analysts adding EDR timeline check — improves accuracy by 18% |
-| Okta MFA Bypass Attempt | 4 | 2.8 | 30% | Skipping Step 3 correlates with 2.4x higher false negative rate |
-
-### Key Insight
-
-For "LSASS Memory Access," 84% of analysts independently add an EDR process
-timeline check that is not in the current guide. This step reduces false
-positive rate by 18%. Recommend adding this as an official guide step.
-
-For "Okta MFA Bypass Attempt," Step 3 ("verify user's recent travel via
-HR system") is skipped by 70% of analysts. Those who skip it have a 2.4x
-higher false negative rate. The step is critical but the current guide does
-not explain why — add context about why travel verification matters for this
-alert type.
-```
-
-**3. Automation Candidate List**
-
-```
-## Automation Opportunities — Q4 2025
-
-### High-Confidence Automation Candidates
-
-1. **IP reputation + geo check sequence** (identified in 14 rule types)
-   - 92% of analysts perform the same 3-step sequence: VirusTotal lookup,
-     AbuseIPDB check, geo-IP verification.
-   - Sequence is identical across analysts and alert types.
-   - Recommendation: Encode as SOAR playbook enrichment step. Estimated
-     savings: 2.1 minutes per alert, ~340 analyst-hours/quarter.
-
-2. **User account status verification** (identified in 9 rule types)
-   - 88% of analysts query AD for account status, last logon, group
-     membership as first triage step for identity-related alerts.
-   - Recommendation: Auto-enrich all identity alerts with AD context at
-     alert creation time. Estimated savings: 1.8 minutes per alert.
-
-### Lower-Confidence Candidates (Require Human Judgment)
-
-3. **EDR process tree analysis** (identified in 7 rule types)
-   - Analysts consistently pull the process tree, but the *interpretation*
-     varies significantly by analyst and context. Not suitable for full
-     automation — consider auto-fetching the tree and presenting it to
-     the analyst rather than auto-interpreting.
+No promotions proposed this month.
 ```
 
 ## Implementation Notes
 
-- **Data collection is the hard part.** Most SOCs do not have clean, queryable SOAR execution logs or SIEM audit trails. Expect to spend significant effort on data engineering before the AI component is useful.
-- **Privacy considerations.** Analyst performance data is sensitive. Work with HR and management to establish how the data will be used. Framing matters: "coaching tool to improve guides and tooling" is different from "analyst performance surveillance."
-- **Start with investigation guide gap analysis.** This is the highest-value, lowest-risk output. Comparing documented procedures against observed behavior is less sensitive than ranking analyst performance.
-- **Batch processing, not real-time.** This is a weekly or monthly reporting use case, not a real-time system. Run analysis on accumulated data and produce reports for the detection engineering lead and SOC manager.
-- **LLM context window management.** For a large SOC, the raw data volume may exceed LLM context limits. Pre-aggregate metrics per analyst-alert pair and per investigation step before passing to the LLM. The LLM synthesizes pre-computed statistics, not raw logs.
+- **Version-tag every decision.** Drift that cannot be attributed to a model, prompt, skill, or tool version cannot be fixed. The version registry is part of the audit log, not a wiki page.
+- **Agent closures still count.** Alerts closed by agents remain inputs to correlation, coverage, and tuning statistics. A correlation rule that filters on open alerts only goes blind exactly where agents are most active.
+- **Sample blind.** Reviewers in the audit sample do not see the agent's verdict or reasoning until after they record their own.
+- **Measure correlation agents too.** For grouping and session reconstruction ([UC-12](../ai-assisted-triage/12-alert-cluster-narrative-synthesis.md)), track false-merge and over-split rates on a correlation golden set. Machine-speed bursts (Elastic saw peaks of 33 alerts per minute on one host, OBSERVED, 2026-12-11, [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)) are where autonomy is most tempting and where a false merge hides an intrusion.
+- **Benign coding agents are a standing disagreement source.** Sophos found legitimate coding agents tripping adversary-built endpoint rules, with credential-access rules making up 56.2% of blocking hits (OBSERVED, telemetry 2026-06, [Sophos](https://www.sophos.com/blog/2607_agents_vs_telemetry)). Expect a failure-mode cluster here and route it to [UC-25](../rule-content-engineering/25-ai-agent-mcp-detection.md); the fix is tuning known-good signatures, never exempting risky behavior because of the parent.
+- **Kill switches are tested, not documented.** The review includes a quarterly drill that demotes an action class and confirms the agent stops acting.
+- **Pre-aggregate before the model.** The model reads metrics, sampled trajectories, and override text, not raw audit logs.
+- **Agent identities are entities.** Each agent's identity, owner, and scope come from [UC-33](../ai-assisted-triage/33-identity-nhi-resolution.md), so oversight findings can be tied to the credential that acted.
 
 ## Dependencies
 
-- [UC-15: LLM Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) — Investigation guides must exist as a baseline for deviation analysis.
-- [Prerequisites: Process Maturity](../../prerequisites/02-process-maturity.md) — Structured case management and documented workflows are foundational.
-- [Prerequisites: Metrics & Feedback](../../prerequisites/05-metrics-and-feedback.md) — Baseline SOC metrics must be established before optimization analysis is meaningful.
+- [UC-11: AI Triage and Investigation](../ai-assisted-triage/11-llm-triage-verdicts.md) -- the primary agent under oversight; its golden set is reused here.
+- [UC-38: Reversibility-Gated Response Recommendation](../ai-assisted-triage/38-reversibility-gated-response.md) -- source of containment actions and reversals.
+- [Prerequisite 06: Agent Infrastructure](../../prerequisites/06-agent-infrastructure.md) -- audit log, scoped identities, approval gates, kill switches.
+- [Validation Harness](../../concepts/validation-harness.md) -- trajectory grading and regression gate.
+- [Roadmap](../../maturity-model/roadmap.md) -- program-wide promotion gates and demotion triggers that the register implements.
 
 ## Complexity Assessment
 
 | Dimension | Rating | Notes |
 |---|---|---|
-| Data engineering | Medium | Collecting and normalizing SOAR execution logs and SIEM audit trails requires integration work. Most of the data exists but is not pre-joined. |
-| AI/ML complexity | Low-Medium | Straightforward LLM prompting with structured data. Optional clustering for investigation pattern grouping. |
-| Integration effort | Medium | Requires read access to case management, SOAR logs, and SIEM audit indices. No write-back required. |
-| Overall | Medium | The data engineering and organizational adoption are harder than the AI component. |
+| Data engineering | Medium-High | The audit log, override capture, outcome linkage, and blind sampling are the real work, and most of it is process, not code. |
+| AI/ML complexity | Low-Medium | Clustering and explanation over pre-aggregated data with a fixed taxonomy. Independence from the audited agent is the design constraint. |
+| Integration effort | Medium | Reads from the agent platform, case management, workflow engine, and harness. Writes only proposals. |
+| Overall | **Medium** | Cheap AI, expensive discipline. Without blind sampling and outcome linkage, the loop measures agreement with tired reviewers, not correctness. |
 
 ## Real-World Considerations
 
-- **Organizational resistance.** Analyst workflow analysis can feel like surveillance. Secure management buy-in and frame outputs as process improvement, not individual evaluation. Share findings with the team, not just leadership.
-- **Sparse data for small teams.** A 5-analyst SOC may not generate enough data for statistically meaningful patterns. This use case works best with 10+ analysts and 3+ months of data.
-- **Investigation guide quality varies.** If existing guides are outdated or incomplete, deviation analysis may simply confirm that analysts have already adapted to better practices informally. This is still valuable — it identifies which informal practices should become official.
-- **Alert type distribution is uneven.** Some alert types fire thousands of times per month; others fire twice. Patterns in high-volume alert types are statistically reliable; patterns in low-volume types may be noise.
-- **Seasonal and shift effects.** Analyst behavior changes during incident surges, holiday periods, and shift changes. Normalize for these factors before drawing conclusions.
+**The analyst is accountable.** Allie Mellen: "the analyst is the one responsible for the actions they take, not the AI" (PRACTITIONER-OPINION, 2025-05-21, [Tines Q&A](https://www.tines.com/blog/autonomous-soc-forrester-q-a/)). The oversight loop is how that accountability stays real when the analyst did not take the first-pass action.
+
+**Defensive problems are political.** NCSC's Dave Chismon: "All defensive problems are political problems" (2026-09-21, NCSC above). Promotion decisions need a named owner with authority, or the register becomes a wish list and the agents' effective autonomy drifts upward by default.
+
+**Vendor-graded metrics are not calibration.** Accuracy numbers from the agent's vendor describe the vendor's test set. Your blind-sampled false-closure rate on your alerts is the number that matters.
+
+**Small numbers.** Narrow action classes produce few decisions. State sample sizes on every rate, and do not promote on a handful of clean weeks.
+
+**Automation complacency.** As agent agreement rises, reviewers stop looking. Seeding known-bad items into review queues and tracking catch rate is the cheapest guard.
+
+**Junior development.** If juniors only approve agent output, nobody learns to investigate. Chuvakin's reviewer point and Gartner's analyst-development axis both argue for keeping some investigation work human-first by design.
+
+**Faster is not better by itself.** Rob T. Lee frames the problem as attack velocity versus detection velocity (PRACTITIONER-OPINION, 2025-12-19, [SANS](https://www.sans.org/blog/ai-powered-attack-that-breaks-detection-model-december-17-hearing-revealed-about-state-cyber-defense)). Speed matters, but a fast wrong closure is worse than a slow right one. Report oversight metrics next to speed metrics in [UC-22](22-detection-program-health-reporting.md), never speed alone.
 
 ## Related Use Cases
 
-- [UC-01: Detection Performance Analytics](../alert-analysis/01-detection-performance-analytics.md) — Provides the rule-level performance data that feeds into workflow analysis.
-- [UC-03: Automated Rule Tuning Recommendations](../alert-analysis/03-automated-rule-tuning-recommendations.md) — Tuning recommendations reduce noise, which changes analyst workload patterns.
-- [UC-11: LLM Triage Verdicts](../ai-assisted-triage/11-llm-triage-verdicts.md) — AI triage verdicts can be compared against analyst verdicts to identify where AI and humans diverge.
-- [UC-14: Agentic Investigation Execution](../ai-assisted-triage/14-agentic-investigation-execution.md) — Automation candidates identified here feed into agentic investigation design.
-- [UC-15: LLM Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) — Investigation guides are both an input to this use case and improved by its output.
-- [UC-22: Detection Program Health Reporting](../strategic/22-detection-program-health-reporting.md) — Workflow optimization findings contribute to overall program health narrative.
+- [UC-11: AI Triage and Investigation](../ai-assisted-triage/11-llm-triage-verdicts.md) -- the decisions audited here.
+- [UC-12: Correlated Incident and Agentic Session Reconstruction](../ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) -- false-merge and over-split measurement.
+- [UC-38: Reversibility-Gated Response Recommendation](../ai-assisted-triage/38-reversibility-gated-response.md) -- over-containment tracking.
+- [UC-03: Disposition-Driven Rule Tuning](../alert-analysis/03-automated-rule-tuning-recommendations.md) -- consumes agent dispositions; needs the false-closure rate before trusting them.
+- [UC-15: Investigation Guide Generation](../rule-content-engineering/15-llm-investigation-guide-generation.md) -- receives guide-deviation evidence.
+- [UC-25: AI Agent, MCP, and Coding-Agent Activity Detection](../rule-content-engineering/25-ai-agent-mcp-detection.md) -- coding-agent disagreement cluster.
+- [UC-22: Detection Program Maturity Assessment and Reporting](22-detection-program-health-reporting.md) -- reports delegation levels per behavior and the evidence behind them.
+- [Agentic SOC Architecture](../../concepts/agentic-soc-architecture.md) -- reasoner/actuator split and policy layer this loop governs.
 
 ## References
 
-- Anton Chuvakin, ["Simple to Ask: Is Your SOC AI Ready? Not Simple to Answer!"](https://medium.com/anton-on-security/simple-to-ask-is-your-soc-ai-ready-not-simple-to-answer) (October 2025) — Pillar 2 (Process Maturity) directly applies to this use case.
-- Anton Chuvakin, ["Beyond 'Is Your SOC AI Ready?' Plan the Journey!"](https://medium.com/anton-on-security/beyond-is-your-soc-ai-ready-plan-the-journey) (January 2026) — Framework for planning process maturity improvements.
-- OWASP Agentic AI Security Initiative — Considerations for AI agents operating on sensitive workforce data.
+- Florian Roth, [Why Defensive AI Has a Harder Job Than Offensive AI](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/) (PRACTITIONER-OPINION, 2026-08-12)
+- UK NCSC, [One does not simply defend agentically](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically) (PRACTITIONER-OPINION, 2026-09-21)
+- CISA and partners, [Careful Adoption of Agentic AI Services](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai) (STANDARD, 2026-04/05)
+- Anton Chuvakin, [Building the Foundation for the Agentic SOC](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396) (PRACTITIONER-OPINION, 2025-12-03)
+- Gartner via Help Net Security, [evaluating AI SOC agents](https://www.helpnetsecurity.com/2026/09/09/prophet-security-evaluating-ai-soc-agents/) (PREDICTED, analyst, vendor-sponsored article, 2026-09-09)
+- Elastic Security Labs, [LLM benchmarking for the agentic SOC](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc) (VENDOR-CLAIM, 2026-08-05)
+- Alert-Bench, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243) (OBSERVED research, 2026-12)
+- Over-containment preprint, [arXiv 2601.21083](https://arxiv.org/html/2601.21083) (OBSERVED research, 2026-01)
+- NDSS WOSOC 2026, [log-field prompt injection against SOC agents](https://www.ndss-symposium.org/wp-content/uploads/wosoc26-06.pdf) (OBSERVED in research; content not verified on fetch)
+- Simon Willison, [The lethal trifecta](https://simonwillison.net/2025/jun/16/the-lethal-trifecta/) (PRACTITIONER-OPINION, 2025-06-16)
+- Allie Mellen, [Forrester Q&A on the autonomous SOC](https://www.tines.com/blog/autonomous-soc-forrester-q-a/) (PRACTITIONER-OPINION, 2025-05-21)
+- Sophos X-Ops, [Agents vs telemetry](https://www.sophos.com/blog/2607_agents_vs_telemetry) (OBSERVED, telemetry 2026-06)
+
+## Changelog
+
+- 2026-12-30: Rewritten from "Analyst Workflow Optimization" to "SOC Agent Oversight and Autonomy Calibration". Scope moved from human analyst click paths to oversight of triage, investigation, and response agents: decision audit, verdict drift monitoring, AI-versus-analyst disagreement clustering, over-containment tracking, and evidence-driven promotion and demotion on the A0-A4 scale. Absorbed the verdict-drift proposal from the 2027 review. Deleted the analyst-affinity report, analyst routing recommendations, and per-analyst effectiveness matrix. Guide-deviation evidence now routes to UC-15; automation-candidate analysis was dropped (agentic investigation lives in UC-11). Examples converted to Elastic ES|QL with a generic EDR; references replaced with dated, labelled sources.

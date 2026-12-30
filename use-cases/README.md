@@ -1,115 +1,122 @@
 # Use Case Index
 
-This directory contains **36 documented use cases** for applying AI and machine learning to detection engineering and SOC operations. Each use case is a detailed write-up covering what AI actually does, what the SIEM/SOAR should already handle, required data inputs, architecture patterns, and implementation guidance.
+**20 use cases** for applying AI to detection engineering, each placed on the
+[2027 maturity model](../maturity-model/README.md) (DEBMM tier plus an AI delegation ceiling).
+The December 2026 review consolidated 36 use cases into 20: 19 were merged or retired and 3 were
+added. The [mapping table](#retired-and-merged-use-cases) below says where every retired number
+went. Numbers are never reused.
 
-## Categorization
+## The Honest Boundary
 
-Use cases are organized into five categories based on what they operate on and who they serve:
+Every use case draws an explicit line between what deterministic tooling handles and where AI
+adds value. Each document carries:
 
-| Category | Focus | Primary Consumer |
-|----------|-------|-----------------|
-| **Alert Analysis** | Operating on alert log data to measure detection health | Detection engineers |
-| **Posture Assessment** | Measuring detection capability against ATT&CK | Detection engineering leads, security leadership |
-| **AI-Assisted Triage** | Augmenting analyst triage decisions with AI reasoning | SOC analysts, triage teams |
-| **Rule Content Engineering** | Applying AI to detection rule content itself | Detection engineers, content authors |
-| **Strategic** | Program-level intelligence and optimization | SOC managers, CISOs, detection engineering leads |
+- **Prerequisites (What Your SIEM/SOAR Should Already Handle)** -- the deterministic foundation.
+- **Where AI Adds Value** -- the reasoning, synthesis, or generation task deterministic tooling cannot perform.
+- **Maturity Placement** -- DEBMM tier and behavior, AI delegation ceiling, promotion evidence, demotion trigger, and a commodity check (what platforms already ship).
 
-## The Honest Boundary: SIEM/SOAR vs. AI
+If the AI contribution cannot be separated from the deterministic foundation, it is not a use
+case here. If a platform ships the capability, the use case covers only what remains to build.
+See [prerequisites/](../prerequisites/) for the six pillars and
+[Where AI Fits (And Doesn't)](../concepts/where-ai-fits-and-doesnt.md) for the decision framework.
 
-Every use case in this repo draws an explicit line between what deterministic tooling should handle and where AI genuinely adds value. This is not a philosophical position — it is a practical one. Applying an LLM to a problem that a lookup table, aggregation query, or SOAR playbook can solve makes the system slower, more expensive, and less reliable.
-
-Each use case document includes:
-
-- **Prerequisites (What Your SIEM/SOAR Should Already Handle)** — the deterministic foundations that must be in place before AI is applied.
-- **Where AI Adds Value** — the specific reasoning, synthesis, or generation task that deterministic tooling cannot perform.
-
-If your SIEM is not parsing logs correctly, your SOAR is not enriching alerts, or your detection rules lack MITRE mappings, fix those problems first. They are data engineering and tooling problems, not AI problems. See [prerequisites/](../prerequisites/) for the five pillars of an AI-ready SOC.
+Delegation levels: **A1** Assist, **A2** Propose (human approves each artifact), **A3** Act within
+guardrails (bounded, reversible, audited), **A4** Delegated (PREDICTED; investigation only).
 
 ---
 
-## Status Tracking
+## By DEBMM Tier
 
-All 36 use cases with current development status. Each use case follows the standard [TEMPLATE.md](TEMPLATE.md).
+| Tier | Use cases |
+|---|---|
+| 0 Foundation | 22 (baseline assessment) |
+| 1 Basic | 01, 15, 18, 27, 33, 35, 36 |
+| 2 Intermediate | 03, 06, 11, 19, 26, 28 |
+| 3 Advanced | 12, 20, 25, 37, 39 |
+| 4 Expert | 38 (and 03 at A3, 20 for autonomy calibration) |
+
+---
+
+## By Category
 
 ### Alert Analysis
 
-| # | Name | Category | What AI Does | Complexity | Status |
-|---|------|----------|-------------|-----------|--------|
-| 01 | [Detection Performance Analytics](alert-analysis/01-detection-performance-analytics.md) | Alert Analysis | Synthesizes per-rule metrics into prioritized narratives; identifies cross-rule patterns invisible to individual dashboards | Medium | Draft |
-| 02 | [Entity Cardinality Noise Analysis](alert-analysis/02-entity-cardinality-noise-analysis.md) | Alert Analysis | Interprets entity concentration patterns in detection context; clusters near-identical observables by semantic similarity | Medium | Draft |
-| 03 | [Automated Rule Tuning Recommendations](alert-analysis/03-automated-rule-tuning-recommendations.md) | Alert Analysis | Generates contextual tuning proposals with safety assessment and residual signal analysis | Medium | Draft |
-| 04 | [Detection Drift Monitoring](alert-analysis/04-detection-drift-monitoring.md) | Alert Analysis | Diagnoses likely root cause of rule silence or behavioral drift by cross-referencing data source dependencies | Medium | Draft |
-| 05 | [Temporal Pattern Detection](alert-analysis/05-temporal-pattern-detection.md) | Alert Analysis | Identifies complex temporal patterns (business-cycle, shifting schedules) and explains their operational context | Low-Medium | Draft |
-| 30 | [Self-Optimizing Closed-Loop Tuning](alert-analysis/30-self-optimizing-tuning.md) | Alert Analysis | Closes the loop on UC-03: analyst dispositions auto-generate, validate, deploy (via mandatory-review PR), and monitor tuning changes with rollback guardrails | Very High | Draft |
+| # | Use Case | What AI Does | DEBMM tier | Ceiling |
+|---|---|---|---|---|
+| 01 | [Detection Portfolio Health and Drift](alert-analysis/01-detection-performance-analytics.md) | Diagnoses why rules went silent, surged, or drifted; synthesizes portfolio health across rules; burst guard routes agentic sessions to triage | 1 | A2 |
+| 03 | [Disposition-Driven Rule Tuning](alert-analysis/03-automated-rule-tuning-recommendations.md) | Proposes tuning from dispositions with safety assessment; A3 closed loop for a bounded exclusion class; agent-aware tuning that never exempts risky behavior | 2 | A3 (bounded) |
 
 ### Posture Assessment
 
-| # | Name | Category | What AI Does | Complexity | Status |
-|---|------|----------|-------------|-----------|--------|
-| 06 | [MITRE ATT&CK Posture Scoring](posture-assessment/06-mitre-attack-posture-scoring.md) | Posture Assessment | Generates health narratives per technique; assesses observable diversity across rules; produces executive posture summaries | High | Draft |
-| 07 | [Threat-Informed Gap Prioritization](posture-assessment/07-threat-informed-gap-prioritization.md) | Posture Assessment | Synthesizes CTI reports into structured technique lists; risk-ranks gaps by environmental relevance and attack chain position | Medium-High | Draft |
-| 08 | [Kill Chain Completeness Analysis](posture-assessment/08-kill-chain-completeness-analysis.md) | Posture Assessment | Assesses operational meaningfulness of detection at each attack stage; identifies where attackers would evade the detection chain | Medium | Draft |
-| 09 | [Cross-Domain Detection Coverage](posture-assessment/09-cross-domain-detection-coverage.md) | Posture Assessment | Evaluates quality and complementarity of cross-domain coverage; identifies where adding a detection domain would provide most value | Medium | Draft |
-| 10 | [Executive Posture Reporting](posture-assessment/10-executive-posture-reporting.md) | Posture Assessment | Transforms technical posture scores into leadership-consumable narratives with trend analysis and investment recommendations | Medium | Draft |
-| 28 | [Detection Coverage Mapping for Compliance](posture-assessment/28-compliance-detection-mapping.md) | Posture Assessment | Maps detection content to compliance control libraries (NIST 800-53/COSAiS, CSA AICM, ISO 27001, PCI DSS, EU AI Act); produces audit-ready evidence and cross-regime work prioritization | Medium-High | Draft |
+| # | Use Case | What AI Does | DEBMM tier | Ceiling |
+|---|---|---|---|---|
+| 06 | [Detection Coverage Confidence](posture-assessment/06-mitre-attack-posture-scoring.md) | Scores coverage at ATT&CK v18 Detection Strategy level, judges cross-domain complementarity, adds an AI-stack axis (ATLAS, OWASP Agentic Top 10) | 2 | A2 |
+| 28 | [Compliance Detection Mapping](posture-assessment/28-compliance-detection-mapping.md) | Interprets control prose, judges satisfaction with citations, maps agent-logging controls to detection content | 2 | A2 |
 
 ### AI-Assisted Triage
 
-| # | Name | Category | What AI Does | Complexity | Status |
-|---|------|----------|-------------|-----------|--------|
-| 11 | [LLM Triage Verdicts](ai-assisted-triage/11-llm-triage-verdicts.md) | AI-Assisted Triage | Weighs ambiguous signals from enriched alert context; produces structured verdicts with cited reasoning | High | Draft |
-| 12 | [Alert Cluster Narrative Synthesis](ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) | AI-Assisted Triage | Generates coherent attack narratives from pre-correlated alert clusters; assesses malicious vs. benign behavior | Medium-High | Draft |
-| 13 | [Natural Language Alert Query](ai-assisted-triage/13-natural-language-alert-query.md) | AI-Assisted Triage | Translates natural language questions to SIEM queries (text-to-KQL/ESQL); summarizes results in plain language | Medium | Draft |
-| 14 | [Agentic Investigation Execution](ai-assisted-triage/14-agentic-investigation-execution.md) | AI-Assisted Triage | Executes dynamic investigations where next steps depend on findings; reasons about pivot decisions in real time | Very High | Draft |
-| 32 | [Entity Behavior Profile for AI Triage](ai-assisted-triage/32-entity-behavior-profile.md) | AI-Assisted Triage | Reads a precomputed per-entity profile (risk, disposition-aware alert history, baseline deviation, reliability flags) in one tool call; reasons about deviation in context and honors the profile's own staleness flags | Medium-High | Draft |
-| 33 | [Identity and Non-Human Identity Resolution](ai-assisted-triage/33-identity-nhi-resolution.md) | AI-Assisted Triage | Adjudicates the ambiguous band of probabilistic record linkage, maps new identity sources, classifies account type, normalizes AI-agent identities; never merges privileged accounts unassisted | High | Draft |
+| # | Use Case | What AI Does | DEBMM tier | Ceiling |
+|---|---|---|---|---|
+| 11 | [AI Triage and Investigation](ai-assisted-triage/11-llm-triage-verdicts.md) | Weighs ambiguous evidence into a verdict (A2) and runs read-only investigations (A3) over precomputed context; graded on trajectories | 2 | A3 investigate / A2 close |
+| 12 | [Correlated Incident and Agentic Session Reconstruction](ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) | Reconstructs incidents and machine-speed sessions from deterministic correlation output; graded for false merges and over-splits | 3 | A2 |
+| 33 | [Identity and Non-Human Identity Resolution](ai-assisted-triage/33-identity-nhi-resolution.md) | Adjudicates ambiguous identity links, classifies account type, owns the agent identity schema | 1 | A2 |
+| 38 | [Reversibility-Gated Response Recommendation](ai-assisted-triage/38-reversibility-gated-response.md) | Proposes containment; a deterministic policy layer gates each action by reversibility, blast radius, and corroboration | 4 | A2 / A3 pre-authorized reversible |
 
 ### Rule Content Engineering
 
-| # | Name | Category | What AI Does | Complexity | Status |
-|---|------|----------|-------------|-----------|--------|
-| 15 | [LLM Investigation Guide Generation](rule-content-engineering/15-llm-investigation-guide-generation.md) | Rule Content Engineering | Generates structured triage guides by reasoning about detection logic, expected artifacts, and decision points | Medium | Draft |
-| 16 | [Observable Artifact Extraction](rule-content-engineering/16-observable-artifact-extraction.md) | Rule Content Engineering | Extracts and classifies observables from complex query logic; assesses specificity of each indicator | Low-Medium | Draft |
-| 17 | [Rule Comparison & Gap Analysis](rule-content-engineering/17-rule-comparison-and-gap-analysis.md) | Rule Content Engineering | Semantic comparison of rules across formats and query languages; analyzes rules against source threat reports | Medium | Draft |
-| 18 | [Rule Quality Assessment](rule-content-engineering/18-rule-quality-assessment.md) | Rule Content Engineering | Assesses semantic quality, MITRE mapping accuracy, and evasion gaps in detection logic | Medium | Draft |
-| 19 | [Detection Rule Generation](rule-content-engineering/19-detection-rule-generation.md) | Rule Content Engineering | Generates candidate detection rules from threat intel, CVE advisories, or ATT&CK technique descriptions | Medium-High | Draft |
-| 23 | [Synthetic Detection Testing Data Generation](rule-content-engineering/23-synthetic-detection-testing-data.md) | Rule Content Engineering | Generates diverse, schema-compliant synthetic log events (TP, FP, evasion variants) for validating detection rule logic | Medium | Draft |
-| 24 | [Cross-SIEM Rule Migration & Semantic Translation](rule-content-engineering/24-cross-siem-rule-migration.md) | Rule Content Engineering | Bulk migration of detection-rule corpus across SIEM platforms via semantic dedup against target's prebuilt library + intent-aware translation of the residual | High | Draft |
-| 25 | [AI Agent & MCP Activity Detection](rule-content-engineering/25-ai-agent-mcp-detection.md) | Rule Content Engineering | Detection content for AI agents, MCP servers, A2A telemetry, agent-tool-call traces; OWASP Agentic Top 10 / MITRE ATLAS coverage; LLM-callout malware detection | High | Draft |
-| 26 | [Continuous Detection Validation (Atomic Test CI)](rule-content-engineering/26-continuous-detection-validation.md) | Rule Content Engineering | AI-orchestrated execution of Atomic Red Team / Caldera / Stratus tests against rules with diagnosis of failure causes and evasion variant generation | High | Draft |
-| 27 | [AI-Driven Log Source Onboarding & Parser Generation](rule-content-engineering/27-log-source-onboarding.md) | Rule Content Engineering | Generates ingest pipeline configs from vendor docs and samples; suggests schema mappings; monitors field-population drift; identifies rogue data sources | Medium-High | Draft |
-| 31 | [Detection Content Provenance & Supply Chain Integrity](rule-content-engineering/31-detection-content-provenance.md) | Rule Content Engineering | Cryptographic signing, attribution chains, modification anomaly detection, AI-generation tracking, and audit-trail narration for the detection-content lifecycle | Medium-High | Draft |
-| 34 | [Corpus-Grounded Detection Engineering via MCP](rule-content-engineering/34-corpus-grounded-detection-engineering.md) | Rule Content Engineering | Overlap verdicts against public and internal corpora, drafting in corpus conventions, validation interpretation; search-before-create loop ending in a draft PR over MCP and REST tool layers | Medium | Draft |
-| 36 | [ATT&CK Detection Strategy and Analytic Re-mapping](rule-content-engineering/36-attack-detection-strategy-remapping.md) | Rule Content Engineering | Matches rules to Detection Strategy and Analytic objects, adjudicates the v19 tactic split, drafts uncovered Analytics; identifier validation and version maps stay deterministic | Medium | Draft |
+| # | Use Case | What AI Does | DEBMM tier | Ceiling |
+|---|---|---|---|---|
+| 15 | [Investigation Guide Generation](rule-content-engineering/15-llm-investigation-guide-generation.md) | Writes triage guides by reasoning about detection logic; the primary context for triage agents | 1 | A2 |
+| 18 | [Detection Review Gate for AI-Era Content](rule-content-engineering/18-rule-quality-assessment.md) | Reviews human and AI-authored rules for semantic quality, over-match, ATT&CK accuracy, evasion; tracks AI provenance | 1-2 | A2 |
+| 19 | [Grounded Detection Authoring](rule-content-engineering/19-detection-rule-generation.md) | Searches public and internal corpora before drafting, judges semantic overlap, drafts in house conventions, ends in a PR | 2-3 | A2 |
+| 25 | [AI Agent, MCP, and Coding-Agent Activity Detection](rule-content-engineering/25-ai-agent-mcp-detection.md) | Detection content for agents and MCP; disambiguates sanctioned, hijacked, and attacker-operated agents | 1 telemetry / 3 coverage | A2 |
+| 26 | [Continuous Detection Validation](rule-content-engineering/26-continuous-detection-validation.md) | Picks catalog tests per rule change, generates synthetic data where emulation cannot reach, diagnoses failures | 2-3 | A3 (isolated test execution) |
+| 27 | [Log Source Onboarding and Field Drift](rule-content-engineering/27-log-source-onboarding.md) | Drafts parsers and mappings from vendor docs and samples; diagnoses parser-side field drift | 1 | A2 |
+| 36 | [ATT&CK Detection Strategy Re-mapping](rule-content-engineering/36-attack-detection-strategy-remapping.md) | Matches rules to v18 Detection Strategies and Analytics; drafts uncovered Analytics | 1-2 | A2 |
+| 37 | [Exposure-Window Compensating Detection](rule-content-engineering/37-exposure-window-compensating-detection.md) | Reads advisories and patch diffs for unpatchable exposures and drafts expiring post-exploitation detections in hours | 3 | A2 |
+| 39 | [LLM-in-the-Rule: Gated Model Calls in Detection Logic](rule-content-engineering/39-llm-in-the-rule.md) | Labels pre-aggregated residuals inside the rule engine after deterministic filtering, under cost and latency gates | 3 | A3 (inside the rule engine) |
 
 ### Strategic
 
-| # | Name | Category | What AI Does | Complexity | Status |
-|---|------|----------|-------------|-----------|--------|
-| 20 | [Analyst Workflow Optimization](strategic/20-analyst-workflow-optimization.md) | Strategic | Identifies investigation patterns across analysts; finds guide gaps; surfaces automation candidates from workflow data | Medium | Draft |
-| 21 | [Threat Intelligence Synthesis](strategic/21-threat-intelligence-synthesis.md) | Strategic | Extracts TTPs from natural-language reports; maps to ATT&CK; compares against posture; generates actionable gap briefs with work orders | Medium | Draft |
-| 22 | [Detection Program Health Reporting](strategic/22-detection-program-health-reporting.md) | Strategic | Synthesizes all quantitative program metrics into narrative health reports for leadership with trend analysis and investment recommendations | Medium | Draft |
-| 29 | [SIEM Cost & Data Tiering Optimization](strategic/29-siem-cost-data-tiering.md) | Strategic | Analyzes per-source cost vs. detection coverage value; recommends hot/warm/cold tier placement with detection-impact modeling; field-level filtering opportunities | Medium | Draft |
-| 35 | [Threat Landscape to Detection Backlog](strategic/35-threat-landscape-to-detection-backlog.md) | Strategic | Reads the quarter's reports with citations, labels observed vs. predicted, drafts logs-to-own and what-to-build, argues a rubric-scored ranking and the quarterly diff; corpus and coverage joins deterministic | Medium | Draft |
+| # | Use Case | What AI Does | DEBMM tier | Ceiling |
+|---|---|---|---|---|
+| 20 | [SOC Agent Oversight and Autonomy Calibration](strategic/20-analyst-workflow-optimization.md) | Audits agent decisions, detects verdict drift, clusters AI-analyst disagreement, recommends delegation promotions and demotions | 3-4 | A1 |
+| 22 | [Detection Program Maturity Assessment and Reporting](strategic/22-detection-program-health-reporting.md) | Fills the maturity self-assessment with cited evidence and writes the scorecard and leadership report | 0-4 | A2 |
+| 35 | [Threat-Informed Detection Backlog](strategic/35-threat-landscape-to-detection-backlog.md) | Reads threat reporting per report, per actor, and quarterly; labels observed vs predicted; argues a rubric-scored backlog | 1-2 | A2 |
 
 ---
 
-## Template
+## Retired and Merged Use Cases
 
-All use cases follow the standard template: [TEMPLATE.md](TEMPLATE.md)
-
-The template enforces the honest boundary between deterministic tooling and AI by requiring both a **Prerequisites** section (what the SIEM/SOAR handles) and a **Where AI Adds Value** section (what the LLM/ML component actually does). If a use case cannot clearly articulate the AI contribution separately from the deterministic foundation, it probably is not an AI use case.
+| Old # | Old title | Where it went | Why |
+|---|---|---|---|
+| 02 | Entity Cardinality Noise Analysis | [UC-03](alert-analysis/03-automated-rule-tuning-recommendations.md) | Analysis stage of tuning with no independent consumer |
+| 04 | Detection Drift Monitoring | [UC-01](alert-analysis/01-detection-performance-analytics.md) (rule side), [UC-27](rule-content-engineering/27-log-source-onboarding.md) (parser side) | Duplicate silence analysis |
+| 05 | Temporal Pattern Detection | [UC-01](alert-analysis/01-detection-performance-analytics.md) | Statistics, not AI; the LLM only explained the output |
+| 07 | Threat-Informed Gap Prioritization | [UC-35](strategic/35-threat-landscape-to-detection-backlog.md) | Same CTI-to-gap-to-ranking pipeline |
+| 08 | Kill Chain Completeness Analysis | [UC-35](strategic/35-threat-landscape-to-detection-backlog.md) (per-actor mode) | Depended on UC-06/07; narrative only |
+| 09 | Cross-Domain Detection Coverage | [UC-06](posture-assessment/06-mitre-attack-posture-scoring.md) | Same complementarity assessment |
+| 10 | Executive Posture Reporting | [UC-22](strategic/22-detection-program-health-reporting.md) | Self-declared subset |
+| 13 | Natural Language Alert Query | Retired; guardrails moved to [UC-11](ai-assisted-triage/11-llm-triage-verdicts.md) | Productized by every platform |
+| 14 | Agentic Investigation Execution | [UC-11](ai-assisted-triage/11-llm-triage-verdicts.md) (A3 mode) | Higher autonomy level of the same capability |
+| 16 | Observable Artifact Extraction | [UC-18](rule-content-engineering/18-rule-quality-assessment.md) | Now deterministic output of corpus services |
+| 17 | Rule Comparison and Gap Analysis | [UC-19](rule-content-engineering/19-detection-rule-generation.md) | A method consumed by authoring |
+| 21 | Threat Intelligence Synthesis | [UC-35](strategic/35-threat-landscape-to-detection-backlog.md) (per-report mode) | Same pipeline |
+| 23 | Synthetic Detection Testing Data | [UC-26](rule-content-engineering/26-continuous-detection-validation.md) | Same DEBMM behavior (internal validation) |
+| 24 | Cross-SIEM Rule Migration | Retired; note in [UC-19](rule-content-engineering/19-detection-rule-generation.md) | Vendor commodity (for example, Elastic Automatic Migration) |
+| 29 | SIEM Cost and Data Tiering | [Prerequisite 01](../prerequisites/01-data-foundations.md), [Cost Models](../docs/cost-models.md) | Deterministic; failed the honest boundary |
+| 30 | Self-Optimizing Closed-Loop Tuning | [UC-03](alert-analysis/03-automated-rule-tuning-recommendations.md) (A3 mode) | An autonomy level of UC-03 |
+| 31 | Detection Content Provenance | [UC-18](rule-content-engineering/18-rule-quality-assessment.md) (AI provenance), [Prerequisite 02](../prerequisites/02-process-maturity.md) (signing) | Deterministic core |
+| 32 | Entity Behavior Profile | [Entity Behavior Profile concept](../concepts/entity-behavior-profile.md) | Deterministic; AI is its consumer (UC-11) |
+| 34 | Corpus-Grounded Detection Engineering via MCP | [UC-19](rule-content-engineering/19-detection-rule-generation.md) | The tool layer of authoring |
 
 ---
 
-## Prerequisites
+## Dependencies at a Glance
 
-Before working on any use case, ensure the foundational capabilities described in [prerequisites/](../prerequisites/) are in place:
+- **Context first:** UC-15 guides, UC-33 identity, and the entity behavior profile feed UC-11 and UC-12.
+- **One authoring loop:** UC-35 and UC-37 produce ideas, UC-19 drafts, UC-18 reviews, UC-26 validates, UC-36 maps, UC-06 scores.
+- **One tuning loop:** UC-11 dispositions (human-confirmed only for A3) feed UC-03; UC-01 watches the result.
+- **One response chain:** correlation Tiers 7-8 and UC-12 hand off to UC-38; UC-20 audits every agent in the chain.
 
-1. **Data Foundations** — Parsed, normalized, enrichable alert data queryable at scale
-2. **Process Maturity** — Codified investigation workflows, structured case management
-3. **Human Element** — Leadership acceptance of probabilistic outcomes, redefined analyst roles
-4. **Technology Stack** — Detection-as-code, API-driven tools, working SOAR automation
-5. **Metrics & Feedback** — Baseline measurements, feedback loops, continuous tuning
-
-Use cases in the **Alert Analysis** and **Posture Assessment** categories have the lightest prerequisites (primarily Pillars 1 and 4). **AI-Assisted Triage** use cases require all five pillars. **Strategic** use cases depend on outputs from multiple other use cases and require organizational maturity across all pillars.
+See the [Roadmap](../maturity-model/roadmap.md) for the build order and promotion gates.

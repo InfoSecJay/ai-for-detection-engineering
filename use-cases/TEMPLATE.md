@@ -8,6 +8,18 @@
 
 [2-3 sentence description of what this does and why it matters]
 
+## Maturity Placement
+
+| Field | Value |
+|---|---|
+| DEBMM tier and behavior | [e.g., Tier 2 -- Continuously tuning and reducing false positives] |
+| AI delegation ceiling (2027) | [A1 Assist / A2 Propose / A3 Act within guardrails -- see the [maturity model](../maturity-model/README.md#axis-2----ai-delegation-level-how-much-of-a-behavior-ai-performs)] |
+| Promotion evidence | [What the validation harness must show before moving up a level] |
+| Demotion trigger | [What automatically drops the use case back a level] |
+| Commodity check | [Which part a platform already ships, and what remains to build] |
+
+<!-- Copied into use-cases/<category>/, the maturity model link becomes ../../maturity-model/README.md. -->
+
 ## Problem Statement
 
 [What operational problem does this solve? Why can't it be solved with SIEM/SOAR/deterministic tooling alone?]
