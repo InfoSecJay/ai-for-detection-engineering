@@ -1,4 +1,4 @@
-# UC-01: Detection Performance Analytics — Example
+# UC-01: Detection Portfolio Health and Drift -- Example
 
 A working example of generating prioritized portfolio-level narratives from deterministic per-rule metrics. The most-shipped use case in any AI-for-DE program.
 
@@ -11,7 +11,7 @@ A working example of generating prioritized portfolio-level narratives from dete
 
 ## Use Case Reference
 
-[UC-01: Detection Performance Analytics](../../use-cases/alert-analysis/01-detection-performance-analytics.md)
+[UC-01: Detection Portfolio Health and Drift](../../use-cases/alert-analysis/01-detection-performance-analytics.md)
 
 ## Engineering Patterns Used
 
@@ -53,7 +53,7 @@ Plus ~$5 for the second-pass portfolio synthesis (consumes per-batch outputs as 
 ## Known Limitations
 
 - Metric computation is **out of scope** — this example assumes the SIEM has produced the metric payload; the AI does not query the SIEM directly
-- No auto-tuning loop — recommendations are presented to a DE for triage; coupling to UC-03 (auto-tuning) is a separate workflow
+- No auto-tuning loop — recommendations are presented to a DE for triage; coupling to UC-03 (disposition-driven tuning) is a separate workflow
 - Portfolio synthesis (pass 2) assumes ≤300 rule observations fit in context; larger portfolios need hierarchical batching
 
 ## What This Example Does Not Cover

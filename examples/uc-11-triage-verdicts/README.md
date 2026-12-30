@@ -1,4 +1,4 @@
-# UC-11: LLM Triage Verdicts — Example
+# UC-11: AI Triage and Investigation -- Example (A2 verdict mode)
 
 A working example of producing structured triage verdicts on enriched alerts. The highest-stakes use case in this repository — calibration matters, hallucination matters, adversarial input matters.
 
@@ -13,7 +13,7 @@ A working example of producing structured triage verdicts on enriched alerts. Th
 
 ## Use Case Reference
 
-[UC-11: LLM Triage Verdicts](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md)
+[UC-11: AI Triage and Investigation](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md)
 
 ## Engineering Patterns Used
 
@@ -23,7 +23,7 @@ A working example of producing structured triage verdicts on enriched alerts. Th
 - [x] Prompt caching
 - [x] Untrusted-content delimiting
 - [x] Two-pass extract → reason (for borderline cases)
-- [ ] Tool-use with allow-list (deferred to UC-14)
+- [ ] Tool-use with allow-list (the A3 read-only investigation mode of UC-11; not in this example)
 
 ## Model Choice
 
@@ -56,7 +56,7 @@ Scale linearly with volume. At 50K alerts/month tiered cost is ~$1,100; that's t
 ## Known Limitations
 
 - This example produces verdicts; the **routing decision** (auto-close, queue for analyst, escalate) is downstream policy
-- The pass-2 escalation prompt does not invoke tools — that's UC-14's territory
+- The pass-2 escalation prompt does not invoke tools -- that is UC-11's A3 investigation mode
 - Adversarial test coverage is starter-level; production deployments need ongoing red-team testing
 - Calibration measurement requires ≥100 examples per confidence band — the starter golden set has 8; production needs 100+
 

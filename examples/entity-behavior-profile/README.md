@@ -1,10 +1,10 @@
-# UC-32: Entity Behavior Profile for AI Triage -- Example Implementation
+# Entity Behavior Profile -- Example Implementation
 
 Demonstrates the "one tool call, one context block" contract between deterministic entity precompute and an LLM triage step: a typed `get_entity_context` tool, the prompt addendum that teaches UC-11 to consume it, and golden cases that check the model honors the profile's own reliability flags instead of reasoning confidently from a stale or fragmented profile.
 
-## Use Case Reference
+## Concept and Use Case Reference
 
-Source use case: [UC-32: Entity Behavior Profile for AI Triage](../../use-cases/ai-assisted-triage/32-entity-behavior-profile.md)
+Source concept: [Entity Behavior Profile](../../concepts/entity-behavior-profile.md) (formerly use case UC-32, retired 2026-12-30). Consuming use case: [UC-11: AI Triage and Investigation](../../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md).
 
 This example extends the [UC-11 triage verdict example](../uc-11-triage-verdicts/); it does not replace it. The UC-11 pass 1 and pass 2 prompts stay as they are. This example adds an `<ENTITY_CONTEXT>` block to the user prompt and a short system-prompt addendum.
 
@@ -31,7 +31,7 @@ From [where-ai-fails.md](../../concepts/where-ai-fails.md):
 
 ## Model Choice
 
-Same tiering as UC-11: Haiku 4.5 for pass 1 routing, Sonnet 5 for pass 2 borderline reasoning. The profile does not change the model choice; it changes what the model is allowed to say.
+Same tiering as UC-11: a fast, inexpensive model for pass 1 routing and a stronger model for pass 2 borderline reasoning, each the one your evaluation harness has qualified. The profile does not change the model choice; it changes what the model is allowed to say.
 
 ## Cost Estimate
 
@@ -45,7 +45,7 @@ The profile replaces the ad hoc "prior alerts for this user" query UC-11 already
 
 ## How to Run
 
-1. Deploy the two transforms and confirm `_transform/<id>/_stats` is green (see UC-32 gotcha 5).
+1. Deploy the two transforms and confirm `_transform/<id>/_stats` is green (see gotcha 6, silent transform failure, in the concept doc).
 2. Implement `get_entity_context` as a wrapper that runs the three queries in `prompt.md` and assembles the JSON. In Elastic this is an Agent Builder ES|QL tool per query plus a small assembly step; in a SOAR it is one enrichment action.
 3. Append the addendum in `prompt.md` to the UC-11 pass 1 and pass 2 system prompts.
 4. Run the UC-11 golden set unchanged to confirm nothing regressed, then run this golden set.
@@ -53,7 +53,12 @@ The profile replaces the ad hoc "prior alerts for this user" query UC-11 already
 
 ## Known Limitations
 
-- The queries are written for Elastic ES|QL and named after Elastic indices. Splunk and Sentinel equivalents are sketched in UC-32's platform table but not provided here.
+- The queries are written for Elastic ES|QL (the repository's reference SIEM) and named after Elastic indices. Other SIEMs need equivalent summary tables and a risk engine; they are not provided here.
+- The golden set does not yet exercise the optional tempo and peer-comparison layers.
 - The golden set covers five behaviors, not thirty cases. It is a starting point for the behaviors the addendum must guarantee, not a full evaluation set. Extend it with your own users and rules.
 - No host-centric profile. The same shape applies with different metrics; add it after the user profile is stable.
 - The example assumes `canonical_user_id` is already on alerts and telemetry (UC-33). Without it, every case here produces a fragmented profile.
+
+## Changelog
+
+- 2026-12-30: Re-pointed from retired UC-32 to the Entity Behavior Profile concept; removed pinned model names and non-Elastic platform references; noted untested optional layers.

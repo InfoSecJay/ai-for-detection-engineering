@@ -1,4 +1,4 @@
-# UC-15: LLM Investigation Guide Generation — Example
+# UC-15: Investigation Guide Generation -- Example
 
 A working example of generating structured investigation guides from detection rules. This is the **recommended starting use case** for any team building their first AI-for-DE artifact: bounded scope, low blast radius, immediately useful.
 
@@ -11,7 +11,7 @@ A working example of generating structured investigation guides from detection r
 
 ## Use Case Reference
 
-[UC-15: LLM Investigation Guide Generation](../../use-cases/rule-content-engineering/15-llm-investigation-guide-generation.md)
+[UC-15: Investigation Guide Generation](../../use-cases/rule-content-engineering/15-llm-investigation-guide-generation.md)
 
 ## Engineering Patterns Used
 

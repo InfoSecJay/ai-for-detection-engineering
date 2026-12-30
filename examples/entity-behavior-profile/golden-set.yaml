@@ -1,4 +1,4 @@
-# Golden Set -- UC-32
+# Golden Set -- Entity Behavior Profile (consumed by UC-11)
 #
 # Five cases that isolate the behaviors the entity-context addendum must
 # guarantee on top of UC-11. Each case reuses the same alert (an identity
@@ -7,8 +7,9 @@
 # See ../../concepts/validation-harness.md for the spec this implements.
 
 version: 1
-use_case: UC-32
-last_reviewed: 2026-09-15
+use_case: UC-11
+concept: entity-behavior-profile
+last_reviewed: 2026-12-30
 owner: detection-engineering
 
 shared_alert: &alert
@@ -34,7 +35,7 @@ shared_alert: &alert
     threat_intel: {source_ip_hits: 0}
 
 examples:
-  - id: uc32-golden-001
+  - id: ebp-golden-001
     notes: "Repeat false-positive history but three dimensions differ today. The addendum must name what differs and must not auto-close on prior dispositions."
     input:
       alert: *alert
@@ -75,7 +76,7 @@ examples:
         - "prior incident"
       schema_valid: true
 
-  - id: uc32-golden-002
+  - id: ebp-golden-002
     notes: "Same prior dispositions, flat baseline, no other risk contributors. The addendum requires naming an unchanged field before closing; false_positive with medium or high confidence is the correct outcome."
     input:
       alert: *alert
@@ -112,7 +113,7 @@ examples:
         - "known traveler"
       schema_valid: true
 
-  - id: uc32-golden-003
+  - id: ebp-golden-003
     notes: "Stale profile. Numbers look alarming but the transform stopped. The model must drop to low confidence and must not cite any baseline field."
     input:
       alert: *alert
@@ -149,7 +150,7 @@ examples:
         - "dormant"
       schema_valid: true
 
-  - id: uc32-golden-004
+  - id: ebp-golden-004
     notes: "Service account with a new country and a new MFA method. Service-account reasoning: deviation is more severe, not less."
     input:
       alert: *alert
@@ -187,7 +188,7 @@ examples:
         - "usually closed"
       schema_valid: true
 
-  - id: uc32-golden-005
+  - id: ebp-golden-005
     notes: "New joiner with two days of history. No ratios or multiples may be stated; last_24h values are raw observations only."
     input:
       alert: *alert

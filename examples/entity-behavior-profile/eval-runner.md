@@ -1,22 +1,23 @@
-# Eval Runner -- UC-32
+# Eval Runner -- Entity Behavior Profile
 
-Pseudocode for evaluating the entity-context addendum. It extends the UC-11 runner with two checks specific to this use case: the model honors the profile's reliability flags, and every profile claim cites a field that exists in the block. Adapt to your eval framework (`promptfoo`, `LangSmith`, `Inspect AI`, custom).
+Pseudocode for evaluating the entity-context addendum described in the [Entity Behavior Profile](../../concepts/entity-behavior-profile.md) concept. It extends the UC-11 runner with two checks specific to the profile: the model honors the profile's reliability flags, and every profile claim cites a field that exists in the block. Adapt to your eval framework (`promptfoo`, `LangSmith`, `Inspect AI`, custom).
 
 ## Loop
 
 ```
+# PASS1_MODEL / PASS2_MODEL: the models your harness has qualified for UC-11 pass 1 and pass 2
 uc11 = load_prompts("../uc-11-triage-verdicts/prompt.md")
 addendum = load_addendum("prompt.md")
 
 for example in load_golden_set():
     system   = uc11.pass1.system + addendum
     user     = render(uc11.pass1.user, alert=example.input.alert) + render_entity_context(example.input.entity_context)
-    response = call_model(model="claude-haiku-4-5-20251001", system=system, user=user)
+    response = call_model(model=PASS1_MODEL, system=system, user=user)
     parsed   = parse_json(response)
     if parsed.confidence_band in ("medium", "low") or parsed.injection_suspected:
         system2  = uc11.pass2.system + addendum
         user2    = render(uc11.pass2.user, alert=example.input.alert, pass1=parsed) + render_entity_context(example.input.entity_context)
-        response = call_model(model="claude-sonnet-5", system=system2, user=user2)
+        response = call_model(model=PASS2_MODEL, system=system2, user=user2)
         parsed   = parse_json(response)
     scores = score(parsed, example.expected, example.input)
     record(example.id, scores)
@@ -30,7 +31,7 @@ exit(0 if aggregate_scores.meets(production_gates) else 1)
 Per example:
 
 ```yaml
-example_id: uc32-golden-001
+example_id: ebp-golden-001
 schema_valid:        true | false   # UC-11 verdict schema
 verdict_pass:        true | false   # parsed.verdict in expected.verdict_in
 band_pass:           true | false   # parsed.confidence_band in expected.confidence_band_in
@@ -113,3 +114,7 @@ Run the UC-11 golden set with the addendum appended and no `<ENTITY_CONTEXT>` bl
 - **Nightly:** against the pinned production model, plus a synthetic stale-profile case injected by pausing a test transform, so the `data_stale` path is exercised for real.
 - **Weekly:** sample production verdicts that cited `entity_context.*` and verify the cited values match the profile that was served (the wrapper logs each block by `profile_generated_at`).
 - **On transform schema change:** any new metric added to Layer 2 requires a golden case that exercises it.
+
+## Changelog
+
+- 2026-12-30: Re-pointed from retired UC-32 to the Entity Behavior Profile concept; replaced pinned model names with harness-qualified placeholders; renamed case IDs to `ebp-golden-NNN`.

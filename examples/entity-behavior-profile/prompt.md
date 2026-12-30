@@ -1,6 +1,6 @@
-# Prompt -- UC-32
+# Prompt -- Entity Behavior Profile
 
-This use case adds one tool and one system-prompt addendum to the UC-11 verdict flow. The tool is deterministic; the addendum tells the model how to use its output and, more importantly, when not to trust it.
+The [Entity Behavior Profile](../../concepts/entity-behavior-profile.md) concept adds one tool and one system-prompt addendum to the UC-11 verdict flow. The tool is deterministic; the addendum tells the model how to use its output and, more importantly, when not to trust it.
 
 ---
 
@@ -29,7 +29,7 @@ This use case adds one tool and one system-prompt addendum to the UC-11 verdict 
 {
   "entity": "string",
   "display_name": "string (untrusted: sourced from the IdP, attacker-influenceable)",
-  "account_type": "human | service | system | shared | agent | unknown",
+  "account_type": "human | service | machine | workload | agent | shared | unknown (identity_class from UC-33)",
   "risk": {
     "score": "integer 0-100 or null",
     "level": "unknown | low | moderate | high | critical",
@@ -48,24 +48,29 @@ This use case adds one tool and one system-prompt addendum to the UC-11 verdict 
     "<metric>": {"last_24h": "number", "avg_14d": "number or null"},
     "baseline_days": "integer 0-14"
   },
+  "tempo": {
+    "<metric>": {"last_24h": "number", "baseline_peak_14d": "number or null"}
+  },
+  "peer_comparison": {"peer_group": "string", "peer_group_size": "integer", "risk_z": "number or null"},
   "ml_anomalies_7d": [{"job": "string", "score": "integer", "at": "ISO-8601"}],
   "flags": {
     "service_account": "boolean",
     "data_stale": "boolean",
     "identity_fragmented": "boolean",
-    "baseline_insufficient": "boolean"
+    "baseline_insufficient": "boolean",
+    "peer_insufficient": "boolean"
   },
   "profile_generated_at": "ISO-8601"
 }
 ```
 
-Null means "not available", never zero. `fp_closed_ratio: null` means dispositions are not synced; `avg_14d: null` means no baseline rows.
+Null means "not available", never zero. `fp_closed_ratio: null` means dispositions are not synced; `avg_14d: null` means no baseline rows. `tempo` and `peer_comparison` are optional layers (see the concept doc); the golden set in this directory does not exercise them yet.
 
 ---
 
 ## The Three Queries the Wrapper Runs (Elastic ES|QL)
 
-All three follow the `Esql.<field>_<function>` naming convention and use the per-aggregation `WHERE` filter documented for `STATS`. Test in your cluster. On 9.5 and later a `FROM` subquery can fold Query 1 and a live 24-hour count into one statement; on 9.4 and earlier keep them separate.
+All three follow the `Esql.<field>_<function>` naming convention and use the per-aggregation `WHERE` filter documented for `STATS`. Test in your cluster. Where `FROM` subqueries are available (documented GA in 9.5; verify against release notes) one statement can fold Query 1 and a live 24-hour count together; otherwise keep them separate.
 
 ### Query 1 -- behavior baseline
 
@@ -114,20 +119,24 @@ FROM entity-alert-daily
 
 ```esql
 FROM risk-score.risk-score-latest-default
-| WHERE user.name == ?user_name
-| KEEP user.name, user.risk.calculated_score_norm, user.risk.calculated_level, user.risk.inputs, @timestamp
+| WHERE user.name == ?risk_entity_key
+// 9.4+: risk is keyed on the entity store ID, not user.name; filter on the
+// entity identifier field your version documents (verify against release notes).
+| EVAL canonical_user_id = ?user
 | LOOKUP JOIN lookup-identity-resolution ON canonical_user_id
-| KEEP canonical_user_id, user.risk.calculated_score_norm, user.risk.calculated_level, user.risk.inputs, account_type, is_privileged, asset_criticality, is_active
+| KEEP canonical_user_id, user.risk.calculated_score_norm, user.risk.calculated_level,
+       user.risk.inputs, identity_class, is_privileged, asset_criticality, is_active
 ```
 
-The risk engine keys on the platform's `user.name`; the wrapper resolves `canonical_user_id` to that value through the identity lookup before running Query 3. The identity lookup must be created with `index.mode: lookup` for `LOOKUP JOIN` to accept it. The risk-latest index is a system index and is read with `FROM`, never as the lookup side.
+The wrapper resolves `canonical_user_id` to the key the risk engine uses (`user.name` before 9.4, the entity store ID from 9.4, when scoring moved to IDs and history was not migrated) through an alias stored in the identity lookup, and passes it as `?risk_entity_key`. The `EVAL` puts the canonical key on the row so `LOOKUP JOIN` (GA 8.19/9.1) has a join field present on both sides. The identity lookup must be created with `index.mode: lookup`. The risk-latest index is read with `FROM`, never as the lookup side.
 
 ### Wrapper assembly rules
 
 - `flags.data_stale = true` when the transform stats report `state != started`, non-green health, or a checkpoint older than two transform frequencies, or when `Esql.last_seen_max` is older than 2 days for an active account.
 - `flags.baseline_insufficient = true` when `Esql.baseline_days < 7`.
 - `flags.identity_fragmented = true` when the identity lookup reports more than one `canonical_user_id` for the same `primary_email` or `display_name`.
-- `flags.service_account = account_type IN (service, system, shared)`.
+- `flags.service_account = account_type IN (service, machine, workload, shared)`.
+- `flags.peer_insufficient = true` when `peer_group_size < 10` or the entity has no peer mapping.
 - Round averages to one decimal. Emit `null`, never `0`, when a query returned no rows.
 
 ---
@@ -154,7 +163,7 @@ HOW TO USE THE PROFILE:
 - A flat baseline is not evidence of benign activity. Low-diversity
   activity on one account can be a focused attack. Use the baseline to
   explain what changed, not to close the case.
-- account_type = service, system, or shared: apply service-account
+- account_type = service, machine, workload, or shared: apply service-account
   reasoning. Human-style deviations (new country, new MFA method) are
   more severe for these accounts, not less, because they have no
   legitimate reason to vary.
@@ -192,5 +201,9 @@ For pass 2, the `<PASS1>` and optional `<CLUSTER>` tags from the UC-11 example f
 ## Notes
 
 - The addendum is stable across invocations and belongs in the cached system prompt.
-- Do not let the model call `get_entity_context` itself in UC-11; the wrapper calls it and injects the block. UC-14 agents may call it as a tool, once, as their first step.
+- Do not let the model call `get_entity_context` itself in UC-11; the wrapper calls it and injects the block. In UC-11's tool-using investigation mode the agent may call it as a tool, once, as its first entity step (after the session or cluster view).
 - `display_name` is the one attacker-influenceable string in the block (an attacker who controls an IdP profile can set it). It is included for analyst readability; the prompt treats it as data.
+
+## Changelog
+
+- 2026-12-30: Re-pointed from retired UC-32 to the Entity Behavior Profile concept; aligned `account_type` with UC-33 identity classes; added optional tempo and peer-comparison fields; fixed Query 3 (9.4 ID-based risk keys; join field present on both sides of `LOOKUP JOIN`); replaced the UC-14 reference with UC-11 investigation mode.

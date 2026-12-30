@@ -151,4 +151,4 @@ Where `{cluster_context_if_available}` is either an empty string or:
 - **Always** run Pass 1 first. Only escalate to Pass 2 when `confidence_band` is `medium` or `low`, or when `injection_suspected` is true.
 - For `injection_suspected: true` from Pass 1, Pass 2 is mandatory — even on a high-confidence pass-2 verdict, route to human analyst with the injection flag visible.
 - The pass 2 prompt expects the cluster context from cross-rule deduplication (see [correlation-rules/cross-rule-deduplication.md](../../correlation-rules/cross-rule-deduplication.md)). If no cluster, omit the tag.
-- Do not extend this prompt to invoke tools. Tool use is UC-14's domain and has different safety controls.
+- Do not extend this prompt to invoke tools. Tool use is UC-11's A3 investigation mode and has different safety controls.

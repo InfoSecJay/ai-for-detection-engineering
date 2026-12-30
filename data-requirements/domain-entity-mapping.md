@@ -2,7 +2,7 @@
 
 Quick reference mapping which normalized and vendor-specific fields are meaningful entity fields per data source domain. Entity concepts — host, user, process, network tuple, cloud API action — are universal across platforms even though field names differ.
 
-This document is a companion to the [Domain-Aware Entity Framework](../concepts/domain-aware-entity-framework.md) concept doc, which explains the reasoning behind domain-specific entity analysis. This page focuses on the practical field mappings.
+This document is a companion to the [Domain-Aware Entity Framework](../concepts/domain-aware-entity-framework.md) concept doc, which explains the reasoning behind domain-specific entity analysis. This page focuses on the practical field mappings. ECS (Elastic) is the reference schema; the EDR is generic -- any EDR mapped to ECS fills the endpoint fields. Last refreshed 2026-12-30: generic EDR fields, Kubernetes and CI/CD domains, and an expanded AI agent domain.
 
 ---
 
@@ -24,8 +24,8 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 
 **Key Vendor-Specific Fields:**
 - Sysmon: `winlog.event_id`, `winlog.event_data.TargetFilename`, `winlog.event_data.GrantedAccess`
-- CrowdStrike: `crowdstrike.event.GrandparentCommandLine`, `crowdstrike.event.PatternDispositionDescription`
-- Defender for Endpoint: `DeviceProcessEvents.InitiatingProcessCommandLine`, `DeviceProcessEvents.AccountName`
+- The EDR (generic): grandparent or full ancestry command lines, the EDR's own detection name and prevention disposition, process unique IDs. Map what rules need into ECS (`process.parent.*`, `process.entity_id`) so content stays EDR-agnostic; keep the vendor namespace only for fields with no ECS home.
+- Process ancestry beyond one parent level is what agent-descendant detection and agentic-session reconstruction depend on; confirm your EDR provides it.
 
 ---
 
@@ -46,7 +46,7 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 
 **Key Vendor-Specific Fields:**
 - Auditd: `auditd.log.syscall`, `auditd.log.key`, `auditd.log.exe`
-- CrowdStrike (Linux sensor): `crowdstrike.event.CommandLine`
+- The EDR (generic, Linux sensor): process ancestry, file read events (not only writes -- needed for secret-file-access rules; not every sensor emits them)
 - Container context: `container.id`, `container.name`, `container.image.name`, `orchestrator.namespace`
 
 ---
@@ -157,9 +157,9 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 - `event.action` (delivered, quarantined, blocked)
 
 **Key Vendor-Specific Fields:**
-- Microsoft 365/Defender for Office: `EmailEvents.SenderFromAddress`, `EmailEvents.DeliveryAction`, `EmailAttachmentInfo.FileName`
 - Proofpoint: `proofpoint.message.spamScore`, `proofpoint.message.phishScore`, `proofpoint.message.clickTime`
 - Mimecast: `mimecast.direction`, `mimecast.act`
+- Email security platforms now classify content aimed at AI mail and calendar assistants (hidden instructions, invisible Unicode tag characters, instructions in calendar invites); carry that verdict into the SIEM as a field when available (OBSERVED, public rule corpus snapshot 2026-12-30)
 
 ---
 
@@ -207,12 +207,48 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 
 ---
 
-## AI Agent and Non-Human Identity (2026 addition)
+## Kubernetes and Containers
+
+| Attribute | Value |
+|---|---|
+| **Primary Entities** | Pod, Service Account, Namespace, Container Image, Node |
+| **What makes this domain unique** | Workload identity is a service account token mounted in a pod; secrets are read through the API server. The 2026 AI-agent breach of a dataset-processing pipeline started in a conversion-worker pod and moved through cluster credentials (OBSERVED, relayed, 2026-07-31, [Elastic](https://www.elastic.co/security-labs/threat-command/ai-agent-attack-detection-hugging-face-breach)). |
+
+**Key Normalized Fields (ECS):**
+- `orchestrator.namespace`, `orchestrator.resource.name`, `orchestrator.resource.type`
+- `container.id`, `container.image.name`, `host.name` (node)
+- `user.name` (service account or user making the API call), `event.action` (verb), `event.outcome`
+
+**Key Vendor-Specific Fields:**
+- Kubernetes audit log: `kubernetes.audit.verb`, `kubernetes.audit.objectRef.resource`, `kubernetes.audit.user.username`, `kubernetes.audit.sourceIPs`
+- Signals worth entity analysis: secret get or list from a pod service account, privileged pod creation, exec into pods
+
+---
+
+## CI/CD and Package Supply Chain
+
+| Attribute | Value |
+|---|---|
+| **Primary Entities** | Repository, Workflow or Pipeline, Runner, Token, Package |
+| **What makes this domain unique** | Build systems hold publish tokens and cloud keys, and package install scripts run with developer privileges. Worm-style npm and PyPI campaigns are now detected by generic behaviors (credential scanner spawned by an interpreter; a package runtime reading secret files then calling the cloud metadata service), and AI coding-assistant credential and config files are in the developer-secret set (OBSERVED, public rule corpus snapshot 2026-12-30). |
+
+**Key Normalized Fields (ECS):**
+- `process.*` on developer endpoints and runners (package manager as parent)
+- `file.path` for secret files read (`.aws/credentials`, `.ssh/`, registry tokens, AI assistant config)
+- `destination.ip` for metadata-service and egress calls
+
+**Key Vendor-Specific Fields:**
+- Source control audit logs (for example, GitHub audit log): workflow file changes, secret creation, token creation, branch protection changes
+- Runner context: runner name and type (self-hosted versus hosted), job ID
+
+---
+
+## AI Agent and Non-Human Identity
 
 | Attribute | Value |
 |---|---|
 | **Primary Entities** | Agent or Workload Principal, Tool Call, Target Resource, Owner |
-| **What makes this domain unique** | The principal has a mandate (a system prompt, a blueprint, an execution role) and a narrow expected tool set; the analysis question is whether an action was inside the mandate, and who is accountable. Telemetry is vendor-specific and immature; no ECS or OCSF agent object exists yet. |
+| **What makes this domain unique** | The principal has a mandate (a system prompt, a blueprint, an execution role) and a narrow expected tool set; the analysis question is whether an action was inside the mandate, and who is accountable. Two threat models share this telemetry: your own or employees' agents misbehaving or being hijacked, and attackers driving agents on your hosts (malware invoking local AI CLIs with permission-bypass flags; agent configuration files modified to fetch a backdoor). Telemetry is vendor-specific and immature; ECS has proposed `gen_ai.*` fields and OpenTelemetry GenAI agent spans are still in Development, but no stable agent object exists yet. |
 
 **Key Normalized Fields (proposed, pending schema support):**
 - `canonical_user_id`, `identity_class` (`agent` or `workload`), `agent_owner`, `agent_purpose`, `agent_blueprint`
@@ -226,9 +262,12 @@ This document is a companion to the [Domain-Aware Entity Framework](../concepts/
 - AWS Bedrock: agent ARN, execution role, `InvokeAgent` CloudTrail events, AgentCore observability
 - Anthropic and OpenAI organization audit logs: API key and workspace identifiers, admin actions
 - MCP servers: OAuth client ID, `server_id`, `tool_invoked`, `auth_method`
-- Coding agents: process lineage for `claude`, `cursor`, `codex` binaries; Cursor hook JSONL (tool call, file access, MCP inventory)
+- Coding agents: process lineage for agent CLI binaries (an agent-descendant flag on child processes); permission-bypass flags on the agent command line; writes to agent configuration and instruction files; hook JSONL records of shell commands, MCP tool calls, and file reads without prompt content (VENDOR-CLAIM, 2026-08-11, [Elastic](https://www.elastic.co/security-labs/ai-coding-agent-audit-cursor-hooks))
+- AI-platform audit logs: key creation, MCP server or connector added, usage volume; prompt content is absent from some providers' audit logs and requires explicit logging on others (VENDOR-CLAIM, 2026-11-23, [Elastic](https://elastic.co/security-labs/blog/ai-security-detection-rules-coding-agents-mcp))
+- AI gateway logs: one wide event per model call (user, app, model, tokens, latency, policy verdict) -- the core shadow-AI and LLMjacking signal
+- ECS `gen_ai.*` (proposed, aligned to OpenTelemetry GenAI): model, token counts, guardrail and prompt-injection scores ([Elastic](https://www.elastic.co/security-labs/elastic-advances-llm-security), 2024-05-06; verify names)
 
-See [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) for typing and ownership and [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) for the detection content.
+Entity-analysis caveat: concentration inverts for agentic sessions. A single agent identity producing hundreds of alerts is the signal, not noise to suppress (see [Signal Quality Scoring](../concepts/signal-quality-scoring.md)). See [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) for typing and ownership, [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) for the detection content, and [Prerequisite 06](../prerequisites/06-agent-infrastructure.md) for the agent registry and audit log.
 
 ---
 
@@ -245,6 +284,8 @@ See [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) for t
 | Email | Sender + Recipient + Content | Who sent what to whom, with what attachments/links? |
 | DNS | Domain + Query Type | What domains are being resolved, by whom, how often? |
 | Proxy / Web Gateway | User + URL + Action | What web resources are users accessing, and what was blocked? |
-| AI Agent / NHI | Agent Principal + Tool Call + Owner | Was this action inside the agent's mandate, and who is accountable? |
+| Kubernetes | Service Account + Pod + Verb | Which workload identity touched which cluster resource? |
+| CI/CD and Supply Chain | Workflow + Token + Package | Which build or install step read secrets or changed the pipeline? |
+| AI Agent / NHI | Agent Principal + Tool Call + Owner | Was this action inside the agent's mandate, who is accountable, and is a human, a sanctioned agent, or an attacker driving it? |
 
 These mappings are reference data. They inform how AI systems should interpret and correlate entities when analyzing alerts from different domains.
