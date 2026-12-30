@@ -1,342 +1,261 @@
 # Pillar 5: SOC Metrics and Feedback Loops
 
-> **Core principle:** "You are ready for AI if you can, after adding AI, answer the 'what got better?' question."
+> **Core principle:** "You are ready for AI if you can, after adding AI, answer the 'what got better?' question." (Chuvakin's AI-ready SOC framing; see the [Prerequisites overview](README.md).)
 
-If you can't measure your current SOC performance with real numbers, you can't measure whether AI improved it. Every AI vendor will show you impressive demos. The only question that matters is: **did this make our SOC measurably better at its job?**
+If you cannot measure current performance with real numbers, you cannot tell whether AI improved it. Every vendor will show an impressive demo. The only question that matters is whether the detection program got measurably better at its job.
 
-Without baselines, without KPIs, without feedback loops, you're flying blind. You might deploy an AI agent that makes things worse and never know it — because you never measured "before."
+In the [2027 Maturity Model](../maturity-model/README.md) this pillar is hard from Tier 1 (baselines gate A2) and supplies the evidence for every promotion and demotion in the [Roadmap](../maturity-model/roadmap.md): A3 needs documented FP reduction with no coverage loss, and Tier 4 containment needs an over-containment rate. It carries the DEBMM behaviors "Creating a baseline" (Tier 1), "Continuously tuning and reducing false positives" (Tier 2), "Triaging false negatives" (Tier 3), and "Continuous improvement" (Tier 4).
+
+What changed for 2027:
+
+- **Speed metrics moved from triage to the whole loop.** Validation speed, exposure-to-detection time, and event-to-alert latency matter more than how fast an analyst clicks "close" (section 5.3).
+- **MTTD and MTTR are contested** once agents triage (section 5.4).
+- **Agents are measured on precision, false escalation, and the evidence behind verdicts,** and containment on how often it was unnecessary (section 5.5).
+- **Golden-set design lives in one place:** [Validation Harness](../concepts/validation-harness.md). This pillar covers what to measure and how to close the loop (section 5.2).
 
 ---
 
 ## 5.1 Establish Baselines Before AI Deployment
 
-### You Cannot Improve What You Cannot Measure
+Before deploying any AI to a workflow, record the current state of that workflow. Without a "before", every claim about AI is anecdotal.
 
-Before deploying any AI agent, you need current-state measurements for the workflows it will touch. These are your baselines. Without them, any claim about AI effectiveness is anecdotal.
+### Core baselines
 
-### Core SOC Metrics to Baseline
+| Metric | Definition | Notes |
+|---|---|---|
+| **Time to triage** | Alert creation to disposition, P50/P90 per rule category | Break down: queue wait, active investigation, waiting on enrichment, escalation |
+| **FP rate per rule** | FP dispositions / all dispositions, per rule | Never only as an aggregate: a 30% overall rate can hide rules at 90% |
+| **Alert volume** | Per day, per category and severity, per analyst per shift | Trend matters more than level |
+| **Analyst agreement** | Share of sampled alerts where two analysts reach the same disposition | Below 80% means the process is ambiguous ([Pillar 2](02-process-maturity.md)) |
+| **Escalation rate** | Share escalated beyond first-line triage | High rates often mean missing context or authority |
+| **Event-to-alert latency** | Event time to alert creation, p95 per rule | Query and SLO targets in [Pillar 1, section 1.2](01-data-foundations.md#12-time-event-time-ingest-time-and-the-latency-slo) |
 
-**Mean Time to Detect (MTTD):**
-- How long between when an attack occurs and when your SOC generates an alert?
-- This is primarily a detection engineering metric, not an AI metric — but AI use cases like detection gap analysis can impact it.
-- Measure per detection category (phishing, endpoint, cloud IAM, lateral movement).
+### How to capture them
 
-**Mean Time to Respond (MTTR) — or more precisely, Mean Time to Triage:**
-- How long between when an alert fires and when an analyst reaches a disposition (TP, FP, BTP)?
-- This is the primary metric for AI-assisted triage. Measure it per alert category.
-- Break it down: time waiting in queue + time actively investigated + time awaiting enrichment + time in escalation.
+Pull the last 90 days of dispositions from structured case data ([Pillar 2, section 2.3](02-process-maturity.md#23-structured-case-management)) and build a dashboard that stores weekly snapshots; that dashboard becomes the AI performance monitor.
 
-**False Positive Rate:**
-- What percentage of alerts for each detection rule are false positives?
-- Measure per rule, not as an aggregate. A 30% overall FP rate might mean some rules are at 90% FP (and should be tuned or removed) while others are at 5%.
-- Track over time — a rule that was 10% FP six months ago might be 40% FP now due to environment changes.
-
-**Alert Volume:**
-- Total alerts per day/week/month, broken down by category and severity.
-- Alerts per analyst per shift.
-- Trend: is volume growing? Shrinking? Holding steady?
-
-**Analyst Disposition Consistency:**
-- When two different analysts triage the same alert type, do they reach the same disposition?
-- Measure inter-analyst agreement rate. If it's below 80%, your processes are ambiguous (Pillar 2 problem).
-
-**Escalation Rate:**
-- What percentage of alerts are escalated from L1 to L2/L3?
-- High escalation rates may indicate L1 doesn't have enough context or authority to close alerts — a process or data problem.
-
-### How to Capture Baselines
-
-**Manual approach (if you have structured case data):**
-
-Pull the last 90 days of alert dispositions from your ticketing/SOAR system. Calculate:
-
-```
-For each detection rule category:
-  - Median time to triage (P50, P90, P99)
-  - FP rate = count(FP) / count(all dispositions)
-  - Escalation rate = count(escalated) / count(all)
-  - Volume = count(alerts) / days
+```esql
+// For example, in Elastic: time to triage and FP share per rule over 90 days,
+// split by who closed the alert. Field names for closing reason and closer
+// vary by version and by how your case workflow writes them -- verify first.
+FROM .alerts-security.alerts-default
+| WHERE @timestamp > NOW() - 90 days AND kibana.alert.workflow_status == "closed"
+| EVAL triage_min = DATE_DIFF("minutes", @timestamp, kibana.alert.workflow_status_updated_at)
+| EVAL is_fp = CASE(kibana.alert.workflow_reason == "false_positive", 1, 0)
+| STATS p50_triage = PERCENTILE(triage_min, 50),
+        p90_triage = PERCENTILE(triage_min, 90),
+        closed = COUNT(*),
+        fp = SUM(is_fp)
+    BY kibana.alert.rule.uuid, kibana.alert.rule.name, closed_by_type
+| EVAL fp_pct = ROUND(fp * 100.0 / closed, 1)
+| SORT closed DESC
 ```
 
-**Automated approach (if you have the data in your SIEM or SOAR):**
+`closed_by_type` (human, agent, playbook) is a field your case workflow must write ([Pillar 2](02-process-maturity.md)); without it you cannot separate agent performance from analyst performance.
 
-Build a dashboard that calculates these metrics in real time and stores weekly snapshots. This dashboard becomes your AI performance monitor.
+### The baseline document
 
-**Splunk example — triage time baseline:**
-```spl
-index=soar_cases earliest=-90d
-| eval triage_time_min = (disposition_time - alert_time) / 60
-| stats
-    median(triage_time_min) as p50_triage,
-    perc90(triage_time_min) as p90_triage,
-    count as total_alerts,
-    count(eval(disposition="false_positive")) as fp_count
-  by rule_category
-| eval fp_rate = round(fp_count / total_alerts * 100, 1)
-| sort - total_alerts
-```
+| Metric | Current value | Period | Source | Notes |
+|--------|--------------|--------|--------|-------|
+| Median triage time (phishing) | 11 min | Last 90 days | Case data | Excludes after-hours |
+| FP rate (phishing rules) | 62% | Last 90 days | Dispositions | Dominated by two rules |
+| Median triage time (endpoint) | 23 min | Last 90 days | Case data | Manual EDR pivots |
+| p95 event-to-alert (endpoint behavior) | 4 min | Last 30 days | Alerts index | Feeds containment |
+| Analyst agreement | 74% | 200 sampled alerts | Manual audit | Phishing highest |
 
-### The Baseline Document
-
-Create a formal baseline document before any AI deployment. It should contain:
-
-| Metric | Current Value | Measurement Period | Data Source | Notes |
-|--------|--------------|-------------------|-------------|-------|
-| Median triage time (phishing) | 11 min | Last 90 days | SOAR case data | Excludes weekends/after-hours |
-| FP rate (phishing rules) | 62% | Last 90 days | SOAR dispositions | Dominated by Rule X and Rule Y |
-| Median triage time (endpoint) | 23 min | Last 90 days | SOAR case data | Higher due to manual EDR pivots |
-| FP rate (endpoint rules) | 38% | Last 90 days | SOAR dispositions | |
-| Analyst agreement rate | 74% | Sampled 200 alerts | Manual audit | Phishing had highest agreement (85%) |
-
-This document is your "before" picture. Guard it. Every "AI saved us X minutes" claim must be measured against it.
+Values are illustrative. Guard this document: every "AI saved us X minutes" claim is measured against it.
 
 ---
 
-## 5.2 Build a "Golden Set" for Validation
+## 5.2 Golden Sets: Where They Live
 
-### What Is a Golden Set?
+No AI workflow reaches production without a golden set -- expert-validated cases with known-correct answers -- and no prompt, model, or tool change ships without re-running it. Construction, structure, metrics per use-case type, trajectory grading, the correlation golden set, regression gates, and the eval runner are all in [Validation Harness](../concepts/validation-harness.md); per-use-case sets and runners are in [`examples/`](../examples/). The enforcement side (the harness as a release gate) is in [Pillar 6, section 6.6](06-agent-infrastructure.md#66-evaluation-harness-and-golden-sets-as-a-gate-tier-2-hard-trajectories-at-tier-3).
 
-A Golden Set is a curated collection of **50-100 past incidents with known-correct dispositions** that you use to validate AI agent performance. It's your test suite for AI.
+What this pillar requires of them:
 
-### Building the Golden Set
-
-**Selection criteria:**
-
-1. **Diversity of outcomes:** Include true positives, false positives, and benign true positives in proportions that reflect your actual alert mix.
-2. **Range of complexity:** Include simple cases (obvious FP, obvious TP) and hard cases (ambiguous, context-dependent).
-3. **Coverage of alert types:** Represent every alert category the AI agent will handle.
-4. **Documented investigation paths:** Each Golden Set case includes the full investigation record: what data was examined, what was found, what the disposition was, and why.
-5. **Expert-validated:** Senior analysts reviewed and agreed on the dispositions. Not just whatever the original analyst wrote.
-
-**Example Golden Set entry:**
-
-```yaml
-golden_set_id: "GS-042"
-alert_type: "Suspicious PowerShell Execution"
-rule_id: "elastic-rule-12345"
-date: "2024-09-15"
-
-# The alert data (anonymized if needed)
-alert_data:
-  host.name: "WS-FINANCE-012"
-  user.name: "jsmith"
-  process.name: "powershell.exe"
-  process.args: "-EncodedCommand SQBuAHYAbwBrAGUALQBXAGUAYgBSAGUAcQB1AGUAcwB0AA=="
-  event.action: "process_created"
-
-# Enrichment context
-enrichment:
-  asset_criticality: "standard"
-  user_department: "Finance"
-  user_privileged: false
-  threat_intel_match: false
-  host_vulnerabilities: ["CVE-2024-1234 (medium)"]
-
-# Expert-validated disposition
-correct_disposition: "true_positive"
-confidence: "high"
-reasoning: "Finance user running encoded PowerShell that decodes to Invoke-WebRequest
-  to an external IP. Not consistent with any known business process. Confirmed as
-  initial access attempt in subsequent investigation."
-
-# Expected investigation steps
-expected_investigation:
-  - "Decode the base64 command"
-  - "Check destination IP against threat intel"
-  - "Review user's PowerShell history for baseline"
-  - "Check if host has any other alerts in the same timeframe"
-
-mitre_technique: "T1059.001"
-```
-
-### Using the Golden Set
-
-**Initial validation:** Before deploying an AI agent, run every Golden Set case through it. Compare AI dispositions against the known-correct answers.
-
-```
-Golden Set Validation Results:
-  Total cases: 75
-  Correct dispositions: 68 (90.7%)
-  False negatives (AI missed real threats): 2 (2.7%)
-  False positives (AI flagged benign as malicious): 5 (6.7%)
-
-  Performance by category:
-    Phishing: 95% correct (19/20)
-    Endpoint: 88% correct (22/25)
-    Cloud IAM: 87% correct (13/15)
-    Network: 93% correct (14/15)
-```
-
-**Ongoing regression testing:** Every time you update the AI agent (new prompts, model upgrade, new tool integrations), re-run the Golden Set. If performance drops, you've introduced a regression.
-
-**Expanding the Golden Set:** Add new cases quarterly, especially cases where the AI got the answer wrong in production. These "hard cases" are the most valuable additions to the set.
+- **One per AI use case**, sized and refreshed per the harness doc, with cases the agent got wrong in production added every quarter.
+- **Scores reported against the baseline**, not in isolation: the golden-set result says the agent is accurate; the baseline says whether that made anything better.
+- **Thresholds written before the run** and tied to the error budget ([Pillar 3](03-human-element.md#31-leadership-must-accept-probabilistic-outcomes)).
 
 ---
 
-## 5.3 Agent-Specific KPIs
+## 5.3 Detection Engineering Metrics for 2027
 
-### Beyond SOC Metrics: Measuring the Agent Itself
+These measure whether the detection program keeps up with adversaries who move at machine speed and with AI that produces more content than humans can check.
 
-SOC-level metrics (MTTR, FP rate) tell you whether outcomes improved. Agent-specific KPIs tell you whether the AI agent is performing well as a component.
+| Metric | Definition | Why it matters in 2027 | Hard from |
+|---|---|---|---|
+| **Validation speed** | Time from a candidate rule (human or AI) to a validated, deployed rule: PR opened to tests passed to production | AI made drafting cheap; validation is the constraint. A vendor framing: measure validation speed, not alert volume (VENDOR-CLAIM, 2026-06-11, [Splunk](https://www.splunk.com/en_us/blog/artificial-intelligence/defending-in-the-post-mythos-era.html)) | Tier 2 |
+| **Review queue depth** | AI-produced artifacts awaiting review, and their age | Signals that generation has outrun reviewer capacity ([Pillar 3](03-human-element.md#33-the-reviewer-role-and-the-verification-burden)) | Tier 2 |
+| **Exclusion parity / FP on first deploy** | For AI-drafted rules: share whose exclusions match what a reviewer required, and FP rate in the first 14 days | Syntax validity is not detection quality: reported 95.9% syntax validity vs 8.9% exclusion parity for LLM Sigma (OBSERVED research, 2025, [CTID SigmaGen](https://ctid.mitre.org/events/apac-2025/07%20-%20SigmaGen.pdf)) | Tier 2 |
+| **Documented FP reduction** | FP rate per rule before and after each tuning change, with the coverage test still passing | DEBMM Tier 2 behavior; the evidence that lets bounded auto-tuning reach A3 ([UC-03](../use-cases/alert-analysis/03-automated-rule-tuning-recommendations.md)) | Tier 2 |
+| **Rule decay** | Rules whose positive test now fails, whose data source went quiet, or whose firing pattern changed without a rule change | Content decays faster when attackers rebuild tooling until it evades; silent rules are invisible failures ([UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md), [UC-27](../use-cases/rule-content-engineering/27-log-source-onboarding.md)) | Tier 2 |
+| **FN triage throughput** | False negatives logged (from incidents, purple team, external validation, hunts), median days to a validated rule, share closed in content | DEBMM Tier 3; the only metric that counts what you missed ([Pillar 2, section 2.8](02-process-maturity.md#28-false-negative-triage)) | Tier 3 |
+| **Exposure-to-compensating-detection time** | Disclosure of a vulnerability on an exposed asset to a tested compensating detection in production; and share of such exposures covered within N hours | Mean time-to-exploit was about -7 days in Mandiant's data (OBSERVED, 2026-03-24, [M-Trends 2026](https://cloud.google.com/blog/topics/threat-intelligence/m-trends-2026)); target hours ([UC-37](../use-cases/rule-content-engineering/37-exposure-window-compensating-detection.md)) | Tier 3 |
+| **Event-to-alert latency** | p95 from event time to alert, per rule and per correlation family | Machine-speed intrusions peaked at 33 alerts per minute on one host (OBSERVED, 2026-12-11, [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)); a 15-minute alert pipeline loses that race | Tier 3 |
+| **Correlation false-merge and over-split rate** | On the correlation golden set: incidents wrongly merged or split, for deterministic rules and for any LLM grouping | No published false-merge rates exist for LLM grouping; measure your own ([Validation Harness](../concepts/validation-harness.md#correlation-golden-set)) | Tier 3 |
+| **Benign-agent FP rate** | Alerts whose process tree includes a sanctioned coding agent, by disposition | Coding agents trip endpoint behavior rules, with blocks concentrated in credential access and execution (OBSERVED, vendor telemetry, 2026-06, [Sophos](https://www.sophos.com/blog/2607_agents_vs_telemetry)); tune known-good signatures, never exempt risky outcomes by parent | Tier 2 |
 
-**Accuracy Rate:**
-- What percentage of AI dispositions match analyst dispositions (or Golden Set answers)?
-- Track overall and per alert category
-- Set a minimum threshold (e.g., 90% overall accuracy) below which the agent is pulled for review
-- Distinguish between error types: false negatives (AI missed a threat) are far more costly than false positives (AI over-escalated)
+---
 
-**Time Savings:**
-- For each alert the AI handles, how much analyst time was saved?
-- Compare median triage time with AI assistance vs. the baseline without AI
-- Don't just measure alerts the AI auto-closed — measure the time savings on alerts where the AI provided a summary that the analyst approved/rejected
+## 5.4 Are MTTD and MTTR Vanity Metrics Now?
 
-**Confidence Calibration:**
-- When the AI says it's 90% confident, is it right 90% of the time? 80%? 70%?
-- Plot a reliability diagram: predicted confidence (x-axis) vs. actual accuracy (y-axis)
-- Perfect calibration is a 45-degree line. If the AI consistently overestimates its confidence, analysts can't trust the confidence scores
+The Google Cloud Security Podcast asked in February 2026 whether MTTD and MTTR become "vanity metrics" once agents triage (PRACTITIONER-OPINION, EP264, 2026-02-23, [Cloud Security Podcast](https://cloudsecuritypodcast.libsyn.com/2026/02)). The concern is sound:
 
-```
-Confidence Calibration Assessment:
-  AI says 95% confident → Actually correct 93% of the time  (well calibrated)
-  AI says 85% confident → Actually correct 84% of the time  (well calibrated)
-  AI says 75% confident → Actually correct 61% of the time  (OVERCONFIDENT — recalibrate)
-  AI says 60% confident → Actually correct 55% of the time  (acceptable)
-```
+- **MTTR collapses trivially when an agent closes alerts in seconds.** It measures how fast the queue empties, not whether the closures were right. An agent that closes everything has excellent MTTR.
+- **MTTD is only measurable for what you detected.** It says nothing about the attacks you missed, and mean values hide the tail that matters.
+- **Both reward speed without accuracy,** the exact trade AI makes cheap.
 
-**Coverage:**
-- What percentage of total alerts does the AI agent process?
-- Of those, what percentage does it handle autonomously vs. with human review?
-- Is coverage expanding over time as the agent learns and confidence thresholds are adjusted?
+This repository's position: keep them, demote them, and never report them alone.
 
-**Latency:**
-- How long does the AI agent take to process an alert?
-- If the agent takes 5 minutes to process an alert that an analyst could handle in 3 minutes, it's not saving time
-- Break down latency: API calls, model inference, tool execution
+| Instead of | Report |
+|---|---|
+| MTTR across all alerts | Time to triage split by `closed_by` (human, agent, playbook), paired with the sampled false-closure rate for agent closures |
+| MTTD | Event-to-alert latency p95 for detected activity, plus FN triage throughput for what was missed, plus exposure-to-compensating-detection time |
+| Alerts handled per analyst | Validation speed and review queue depth |
+| Mean time to contain | Time to contain for true positives, paired with the over-containment rate |
 
-**Failure Rate:**
-- How often does the AI agent fail to produce a result? (API errors, timeouts, model refusals, malformed outputs)
-- Failures should trigger fallback to human triage — but high failure rates indicate reliability problems
+A speed metric without its paired accuracy metric is not a result.
 
-### KPI Dashboard
+---
 
-Build a real-time dashboard that tracks agent KPIs:
+## 5.5 Agent-Specific KPIs
+
+SOC-level metrics say whether outcomes improved; agent KPIs say whether the agent is a reliable component. Measure on the golden set before deployment and on sampled production decisions after.
+
+| KPI | Definition | Notes |
+|---|---|---|
+| **Precision of escalations** | Escalated alerts that were true positives / all escalations | Low precision moves the flood from the queue to the escalation path |
+| **False escalation rate** | Benign alerts the agent escalated / benign alerts handled | Measured separately from misses ([Pillar 6](06-agent-infrastructure.md#66-evaluation-harness-and-golden-sets-as-a-gate-tier-2-hard-trajectories-at-tier-3)) |
+| **False closure rate** | True positives the agent closed or recommended closing / true positives handled | The costly error; breaching the budget demotes the workflow |
+| **Unsupported-claim rate** | Verdicts citing evidence with no matching tool call in the trajectory | Elastic's benchmark caps answers given without the required tool evidence at 6/10 (VENDOR-CLAIM, 2026-08-05, [Elastic](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)) |
+| **Trajectory score** (Tier 3) | Graded investigation path: required tools called, nothing critical skipped | Alert-Bench argues evaluation must examine trajectories (OBSERVED research, 2026-12, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243)) |
+| **Confidence calibration** | Stated confidence vs observed accuracy per bucket | An overconfident agent makes confidence thresholds meaningless |
+| **Analyst override rate** | Agent proposals rejected or modified | Too high: the agent is wrong. Below about 3%: check for rubber-stamping |
+| **Coverage** | Share of alerts the agent processes; share handled at each delegation level | Expansion should follow evidence, not schedule |
+| **Latency and failure rate** | Time per alert; errors, timeouts, refusals, malformed output | Failures fall back to human triage; refusals on forensic content are a known failure mode ([Pillar 6](06-agent-infrastructure.md#69-a-self-hosted-model-available-for-incident-response-tier-3)) |
+| **Over-containment rate** (Tier 4) | Automated or agent-recommended containments later judged unnecessary / all containments | In one preprint a frontier IR agent contained 100% of true threats with an 82.5% false-positive rate (OBSERVED research, 2026-01, [arXiv 2601.21083](https://arxiv.org/html/2601.21083)); a demotion trigger for [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md) |
+| **Verdict drift** | Change in the agent's disposition mix for the same rule over time, with no change in the rule or environment | Model or prompt changes show up here first ([UC-20](../use-cases/strategic/20-analyst-workflow-optimization.md)) |
+
+### KPI dashboard (illustrative targets)
 
 | KPI | Target | Current (7-day) | Trend |
 |-----|--------|-----------------|-------|
-| Accuracy rate | > 90% | 92.3% | Stable |
-| False negative rate | < 2% | 1.1% | Stable |
-| Median processing time | < 60s | 34s | Improving |
-| Confidence calibration error | < 5% | 3.2% | Stable |
-| Coverage (% of alerts processed) | > 70% | 68% | Growing |
+| False closure rate (sampled) | < 2% | 1.1% | Stable |
+| False escalation rate | < 15% | 12.4% | Declining |
+| Unsupported-claim rate (sampled) | 0 | 0 | Stable |
+| Calibration error | < 5 points | 3.2 | Stable |
+| Median processing time | < 60 s | 34 s | Improving |
+| Analyst override rate | 3-15% | 11.2% | Declining |
 | Failure rate | < 1% | 0.4% | Stable |
-| Analyst override rate | < 15% | 11.2% | Declining (good) |
 
-Review this dashboard weekly. If any KPI breaches its threshold, investigate immediately.
+Review weekly. A breached threshold triggers investigation and, per the [Roadmap](../maturity-model/roadmap.md), automatic demotion of that workflow.
 
 ---
 
-## 5.4 Close the Feedback Loop — Continuous Tuning
+## 5.6 Close the Feedback Loop
 
-### The Feedback Loop Architecture
-
-AI agents in SOC operations must participate in a continuous feedback loop:
+### The loop
 
 ```
 Alert fires
-  → AI agent triages (produces disposition + confidence)
-  → Analyst reviews AI disposition (approves, rejects, or modifies)
-  → Analyst feedback is logged as structured data
-  → Feedback feeds into:
-      1. AI agent tuning (prompt adjustments, threshold changes)
-      2. Detection rule tuning (FP patterns, severity adjustments)
-      3. Golden Set expansion (new validated cases)
-      4. KPI recalculation (updated baselines)
-  → Improved AI performance on next iteration
+  -> Agent triages: disposition, confidence, evidence (tool calls)
+  -> Human approves, rejects, or modifies (A2), or samples (A3)
+  -> Feedback logged as structured data with a reason code
+  -> Feeds:
+      1. Agent tuning (prompt, tools, thresholds) -- re-run golden set before release
+      2. Detection tuning (FP patterns, severity) -- UC-03, with coverage test
+      3. Golden set (new hard cases)
+      4. FN triage (misses found in review or incidents)
+      5. Baselines and KPIs
 ```
 
-### Triage Results Feed Back into Detection Tuning
+### Triage results feed detection tuning
 
-This is where AI-assisted triage becomes genuinely valuable beyond speed: the feedback from AI triage, combined with analyst review, generates structured data that detection engineers can use to improve rules.
-
-**Example feedback-to-tuning pipeline:**
+AI-assisted triage at scale produces structured disposition data that detection engineers can use:
 
 ```
-AI agent triages 500 alerts for Rule X over 30 days:
-  - 310 closed as FP (62% FP rate)
-  - 140 closed as BTP (28%)
-  - 50 confirmed as TP (10%)
+Agent triages 500 alerts for Rule X over 30 days (dispositions confirmed by sampling):
+  - 310 FP (62%), 140 BTP (28%), 50 TP (10%)
 
-Analysis of the 310 FPs reveals:
-  - 180 match pattern: host.group == "build_servers" AND process.parent.name == "jenkins"
-  - 95 match pattern: user.name IN service_accounts_list
-  - 35 miscellaneous
+Patterns in the 310 FPs:
+  - 180: host in the build-server asset group AND parent is the CI runner process
+  - 95:  identity_class == "service" for three named deployment identities
+  - 35:  miscellaneous
 
-Action items for detection engineering:
-  1. Add exception for Jenkins-triggered builds on build servers (eliminates 58% of FPs)
-  2. Add service account exclusion list (eliminates 31% of remaining FPs)
-  3. Review remaining 35 FPs for additional patterns
-  4. Recalculate rule severity after tuning (FP rate should drop from 62% to ~15%)
+Proposals for detection engineering (each a PR with a positive test still passing):
+  1. Narrow exception: CI runner parent on build-server hosts only (removes 58% of FPs)
+  2. Narrow exception for the three named deployment identities, with expiry
+     -- not a blanket service-account exclusion, which would blind the rule
+     to non-human identity abuse
+  3. Review the remaining 35 by hand
+  4. Re-measure FP rate after 14 days and record the reduction (DEBMM Tier 2 evidence)
 ```
 
-This pipeline — AI identifies FP patterns at scale, detection engineers create targeted exceptions — is faster and more systematic than manual FP analysis. The AI isn't writing the exceptions; it's identifying the patterns. The detection engineer validates and implements.
+The AI finds the patterns; a detection engineer validates and merges the exceptions. Bounded auto-application is an A3 mode that must be earned ([UC-03](../use-cases/alert-analysis/03-automated-rule-tuning-recommendations.md)).
 
-### Analyst Feedback Mechanisms
+### Analyst feedback mechanisms
 
-Make it easy for analysts to provide structured feedback on AI decisions:
+- **Agree:** one click, logged automatically.
+- **Disagree:** required reason code (missed context, outdated information, wrong disposition, confidence wrong, unsupported claim), the correct disposition, optional note.
+- **Cadence:** weekly review of disagreements by the agent supervisor; monthly review of AI-driven tuning proposals by detection engineering; quarterly golden-set refresh, baseline update, and error-budget review.
 
-**For agree decisions:**
-- One-click "Approve AI decision" with optional confidence rating
-- Logged automatically — no friction
+### Feedback loop traps
 
-**For disagree decisions:**
-- Required fields: what was wrong? (disposition, reasoning, missing context)
-- Dropdown for common disagreement reasons:
-  - "AI missed critical context" (specify what)
-  - "AI used outdated information"
-  - "AI disposition was wrong" (specify correct disposition)
-  - "AI confidence was too high/low"
-- Optional freeform note for edge cases
-
-**Feedback review cadence:**
-- Weekly: Agent Supervisor reviews all disagreements, identifies patterns
-- Monthly: Detection Engineering reviews AI-driven tuning recommendations
-- Quarterly: Re-run Golden Set, update baselines, adjust error budget if needed
-
-### Avoiding Feedback Loop Traps
-
-**Trap 1: Automation bias.** Analysts start auto-approving AI decisions without reading them. Monitor override rates — if they drop below 3%, analysts may be rubber-stamping. Introduce periodic "confidence checks" where you deliberately inject known-wrong AI decisions to see if analysts catch them.
-
-**Trap 2: Feedback drift.** If analysts provide inconsistent feedback (one analyst says TP, another says FP for the same pattern), the feedback data is noisy. Measure inter-analyst agreement on AI review tasks.
-
-**Trap 3: Stale Golden Set.** If you never update the Golden Set, it stops reflecting current attack patterns and environment changes. Schedule quarterly reviews.
-
-**Trap 4: Optimizing for the wrong metric.** If you optimize for speed alone, accuracy suffers. If you optimize for accuracy alone, the agent becomes too conservative. Balance speed, accuracy, and coverage.
+1. **Automation bias.** Reviewers start approving without reading. Watch override rates; seed known-wrong agent outputs periodically and check they are caught.
+2. **Poisoned ground truth.** Agent closures that are never sampled become the labels the next tuning cycle learns from. Sample agent closures and keep them distinguishable in the data.
+3. **Correlation starvation.** Alerts closed by an agent must still feed correlation; filtering correlation to open alerts hides exactly the low-and-medium piles that agentic intrusions produce (OBSERVED, 2026-11-13, [Elastic](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)).
+4. **Feedback drift.** Inconsistent reviewer labels make the data noisy; measure agreement on review tasks too.
+5. **Stale golden set.** It stops reflecting current attacks and the environment; refresh quarterly.
+6. **Optimizing one number.** Speed alone hurts accuracy; accuracy alone makes the agent escalate everything. Report pairs (section 5.4).
 
 ---
 
-## 5.5 Self-Assessment Questions
+## 5.7 Hard vs Nice-to-Have by Tier
 
-1. **Do you have current baselines for MTTR, FP rate, and alert volume?** Can you pull numbers for the last 90 days, broken down by alert category? If not, you can't measure AI's impact.
+| Item | Tier 0 | Tier 1 | Tier 2 | Tier 3 | Tier 4 |
+|---|---|---|---|---|---|
+| Baselines per rule: volume, TP/FP, time to triage | Nice | Hard | Hard | Hard | Hard |
+| Dispositions split by `closed_by` (human, agent, playbook) | -- | Hard | Hard | Hard | Hard |
+| Golden set per AI use case, scored against the baseline | -- | Nice | Hard | Hard | Hard |
+| Agent KPIs incl. false escalation, false closure, unsupported claims | -- | Nice | Hard | Hard | Hard |
+| Documented FP reduction per tuning change with coverage test | -- | Nice | Hard | Hard | Hard |
+| Validation speed, review queue depth, rule decay, benign-agent FP rate | -- | -- | Hard | Hard | Hard |
+| FN triage throughput; exposure-to-compensating-detection time; event-to-alert latency SLO | -- | -- | Nice | Hard | Hard |
+| Trajectory scores; correlation false-merge rate | -- | -- | Nice | Hard | Hard |
+| Over-containment rate; promotion and demotion evidence log | -- | -- | -- | Nice | Hard |
 
-2. **Have you built a Golden Set?** Do you have 50-100 expert-validated past incidents that you can use as a test suite for AI agents? If not, you have no way to validate agent performance before deployment.
+---
 
-3. **Are you tracking agent-specific KPIs?** Beyond SOC metrics, are you measuring the AI agent's accuracy, confidence calibration, latency, and failure rate? If not, you're not monitoring the agent as a system component.
+## 5.8 Self-Assessment Questions
 
-4. **Is there a feedback loop from triage to detection tuning?** When AI-assisted triage identifies a high-FP rule, does that information reach the detection engineering team? Is there a process for acting on it?
+1. **Do you have 90-day baselines** for triage time, FP rate per rule, and volume, by category?
+2. **Can you separate agent closures from human ones** in every metric?
+3. **Does each AI use case have a golden set** run before every change, scored against the baseline?
+4. **Do you track false escalation, false closure, and unsupported claims** for each agent?
+5. **Do you know your validation speed** and how many AI-produced artifacts are waiting for review?
+6. **Do you count false negatives,** and how long it takes to close each one in content?
+7. **How long does it take from disclosure of a vulnerability on an exposed asset to a compensating detection in production?**
+8. **Can you answer "what got better?"** with before-and-after numbers that pair speed with accuracy?
 
-5. **Can you answer "what got better?"** If someone asks you today what improved since you deployed AI, can you point to specific metrics with before-and-after numbers? If not, you're running on faith, not evidence.
-
-**Scoring guidance:**
-- **4-5 "yes" answers:** Your metrics and feedback infrastructure is ready. You can deploy AI and measure its impact.
-- **2-3 "yes" answers:** You have measurement gaps. Build baselines and validation sets before deployment.
-- **0-1 "yes" answers:** You can't measure AI's impact. Deploy now and you'll never know if it helped, hurt, or made no difference. Invest in measurement infrastructure first.
+**Scoring:** questions 1-2 are hard at Tier 1; 3-5 at Tier 2; 6-7 at Tier 3; 8 at every tier (see 5.7).
 
 ---
 
 ## Key Takeaway
 
-Metrics are not optional overhead. They are the mechanism by which you determine whether AI is worth the investment. Without baselines, you can't measure improvement. Without a Golden Set, you can't validate accuracy. Without agent KPIs, you can't monitor reliability. Without feedback loops, you can't improve over time.
+Metrics are the mechanism that decides whether AI is worth it and how far to trust it. Baselines say whether anything improved; golden sets say whether the agent is right; detection metrics say whether the program keeps pace with machine-speed attackers; paired speed-and-accuracy reporting stops agents from gaming the dashboard. The most common AI failure is not "the AI was bad" -- it is "we never measured, so we don't know."
 
-The most common AI deployment failure mode isn't "the AI was bad." It's "we don't know if the AI was good or bad because we never measured."
+Measure before. Measure during. Measure after. Pair every speed number with an accuracy number. Close the loop into content.
 
-Measure before. Measure during. Measure after. Close the loop.
+---
+
+## References
+
+- Google Cloud Security Podcast, [February 2026 episodes](https://cloudsecuritypodcast.libsyn.com/2026/02) (EP264, 2026-02-23)
+- Splunk, [Defending in the post-Mythos era](https://www.splunk.com/en_us/blog/artificial-intelligence/defending-in-the-post-mythos-era.html) (2026-06-11, vendor view)
+- CTID, [SigmaGen](https://ctid.mitre.org/events/apac-2025/07%20-%20SigmaGen.pdf) (APAC 2025)
+- Mandiant, [M-Trends 2026](https://cloud.google.com/blog/topics/threat-intelligence/m-trends-2026) (2026-03-24)
+- Elastic Security Labs, [agentic attack endpoint telemetry](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection) (2026-12-11); [CyberStrikeAI AWS intrusion](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion) (2026-11-13); [agentic SOC benchmarking](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc) (2026-08-05)
+- Sophos X-Ops, [agents vs telemetry](https://www.sophos.com/blog/2607_agents_vs_telemetry) (2026-06 data)
+- arXiv, [2612.08243 Alert-Bench](https://arxiv.org/pdf/2612.08243) (2026-12); [2601.21083](https://arxiv.org/html/2601.21083) (2026-01, preprint)

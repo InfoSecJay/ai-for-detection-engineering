@@ -1,363 +1,546 @@
-# Agentic SOC Architecture
+# Agentic SOC Architecture: Designing the Agents
 
-## What "Agentic" Means in This Context
+How to design the AI agents that investigate, propose, and (sometimes) act inside a detection
+and response program in 2027. This document is about the agent: its split from the actuator,
+the policy layer between them, its tools, its context, how it is evaluated, and what it logs.
 
-An agentic SOC uses AI agents that can autonomously execute multi-step investigation workflows, make triage decisions, and take bounded actions -- all under human supervision. This is not chatbot-style AI where an analyst asks a question and gets an answer. It is AI that receives an alert, investigates it through a sequence of tool calls, produces a triage recommendation, and presents its work for human review.
-
-The term "agentic" specifically means:
-- The AI determines what steps to take based on intermediate results (not following a fixed playbook)
-- The AI can invoke tools (SIEM queries, enrichment APIs, EDR lookups) as part of its reasoning
-- The AI produces a structured output (triage decision + evidence + narrative) for human review
-- The human retains authority over final actions (containment, escalation, closure)
-
-This is a meaningful shift from traditional automation (SOAR playbooks that follow predetermined paths) and from conversational AI (chatbots that answer one question at a time).
-
----
-
-## How Agentic AI Changes Detection Engineering
-
-### High-Recall Rules Become Viable
-
-This is the single most important architectural implication.
-
-Traditional detection engineering operates under a constraint: every alert a rule generates will be triaged by a human analyst. This creates a hard ceiling on alert volume per rule. A rule that fires 200 times per day is unmanageable for human triage. So detection engineers tune for precision -- they add exclusions, raise thresholds, and narrow scope until the rule produces a manageable volume. In the process, they sacrifice recall. True positives are excluded along with false positives.
-
-**With agentic AI handling initial triage, this constraint relaxes.**
-
-A rule that fires 200 times per day is no longer unmanageable if an AI agent triages 180 of those alerts as benign and surfaces 20 for human review. The detection engineer can write broader rules that catch more technique variants, knowing that the AI will filter the noise.
-
-**Concrete example**:
-
-Traditional approach to detecting credential dumping:
-```
-Rule: "LSASS Access via Known Tools"
-Condition: process.name IN ("mimikatz.exe", "procdump.exe", "comsvcs.dll")
-           AND target.process.name == "lsass.exe"
-Volume: ~5 alerts/day (precise but misses novel tools)
-```
-
-Agentic approach:
-```
-Rule: "Any Non-Standard LSASS Access"
-Condition: target.process.name == "lsass.exe"
-           AND source.process.name NOT IN (known_legitimate_lsass_accessors)
-Volume: ~150 alerts/day (broad, catches novel tools)
-AI triage: Agent investigates each alert, checks source process reputation,
-           examines process tree, correlates with other endpoint activity.
-           Surfaces ~8-15 alerts/day to human analysts.
-```
-
-The broader rule catches the same known tools plus novel ones, living-off-the-land binaries, and process injection techniques. The AI agent handles the increased volume by applying contextual analysis that a static rule cannot.
-
-**This does not mean you should write intentionally noisy rules.** It means you can prioritize recall without being punished by alert volume. The rule should still be as precise as possible -- the AI agent should not be your primary noise filter. But the tolerance for imprecision increases.
-
-### Detection Engineering Shifts from Tuning to Teaching
-
-In a traditional SOC, detection engineers spend substantial time tuning rules: adding exclusions, adjusting thresholds, handling edge cases. This is maintenance work that does not improve detection capability -- it just keeps the alert queue manageable.
-
-In an agentic SOC, some of this tuning shifts to the AI agent. Instead of adding `host.name != "BUILD-SERVER-01"` to the rule exclusion list, you might add context to the agent: "Alerts from build servers in the CI/CD subnet (10.50.0.0/24) that involve compiler-related processes are expected and should be triaged as benign unless they involve outbound network connections."
-
-This is not a panacea. Rule-level tuning is still necessary for performance (broad rules are expensive to run on high-volume data). But the *quality tuning* -- distinguishing signal from noise -- can partially move to the AI triage layer.
+Status: rewritten 2026-12-30 for the [2027 Maturity Model](../maturity-model/README.md). The
+whole-system view (data plane, detection plane, correlation, case management, lake, agent plane)
+lives in the [Reference Architecture](../maturity-model/reference-architecture.md); this
+document does not repeat it. Evidence is labelled OBSERVED, PREDICTED, VENDOR-CLAIM,
+PRACTITIONER-OPINION, or STANDARD. Elastic is the reference platform for examples; the EDR is
+generic.
 
 ---
 
-## The New Feedback Loop
+## 1. What "agentic" means here
 
-Traditional SOC feedback loop:
-```
-Detect → Alert → Analyst Triage → Resolve → (maybe) Tune Rule
-```
+An agent is a model-driven loop that chooses its next step from intermediate results, calls
+tools to gather evidence or change state, and emits a structured result. That separates it from
+a SOAR playbook (fixed path) and from a chat assistant (one question, one answer).
 
-The "maybe" is doing a lot of work. In practice, the feedback loop from analyst triage back to rule tuning is broken in most organizations. Analysts close tickets. Detection engineers rarely see the closure data. Rules are tuned reactively when someone complains about volume, not proactively based on triage outcomes.
+Three properties matter for design:
 
-Agentic SOC feedback loop:
-```
-Detect → AI Triage → Human Validation → Feedback to AI + Rule Tuning → Detect
-```
-
-### Stage 1: Detect
-
-Detection rules fire and generate alerts. No change from traditional SOC, except rules may be broader (higher recall) because the downstream triage can handle more volume.
-
-### Stage 2: AI Triage
-
-The AI agent receives each alert and executes an investigation workflow:
-
-1. **Enrich**: Query CMDB for host context, AD for user context, threat intel for IOC reputation, vulnerability scanner for host exposure.
-2. **Correlate**: Search for related alerts on the same entity within a time window. Check for cross-domain correlation.
-3. **Analyze**: Evaluate the enriched, correlated alert against the detection rule's intent. Consider the entity's behavioral baseline. Assess the Signal Quality Score for this rule.
-4. **Decide**: Assign a triage recommendation: Escalate (probable true positive), Monitor (suspicious but inconclusive), Close (probable false positive or benign true positive).
-5. **Narrate**: Generate a human-readable summary of the investigation, the evidence gathered, and the reasoning behind the recommendation.
-
-### Stage 3: Human Validation
-
-A human analyst reviews the AI agent's triage output. The review focus depends on the AI recommendation:
-
-- **Escalate**: Analyst validates the AI's reasoning and evidence, then proceeds with incident response. The AI's narrative saves the analyst the initial investigation time.
-- **Monitor**: Analyst reviews the ambiguity. May agree (add to watch list) or override (escalate or close).
-- **Close**: Analyst spot-checks a sample of AI closures. Not every closed alert needs review, but a statistically significant sample should be reviewed to measure AI accuracy.
-
-### Stage 4: Feedback
-
-Human validation outcomes feed back into two systems:
-
-1. **AI agent tuning**: The agent's accuracy is measured by human override rate. If analysts frequently override "Close" to "Escalate," the agent is too permissive. If analysts frequently override "Escalate" to "Close," the agent is too aggressive. This data tunes the agent's decision thresholds.
-
-2. **Rule tuning**: Patterns in AI triage outcomes inform rule modifications. If the AI consistently triages alerts from a specific rule as "Close" with the explanation "legitimate admin tool on IT workstations," the detection engineer can add a precise exclusion to the rule itself, reducing unnecessary AI processing.
-
-### Stage 5: Detect (improved)
-
-The cycle repeats with improved rules (fewer false positives reaching the AI), an improved AI agent (better triage accuracy from feedback), and better data for Signal Quality Scoring (human validation provides ground-truth disposition data).
+- **It chooses its path.** You cannot audit it by reading a playbook; you audit it by reading
+  its trajectory (the tool calls and evidence behind the result).
+- **It touches tools.** Every tool is a privilege. The agent's blast radius is the union of its
+  tools' blast radii.
+- **It reads untrusted content.** Alert fields, command lines, email subjects, threat reports,
+  and third-party rule text are attacker-shapeable. Every triage or authoring agent sits on at
+  least one leg of the lethal trifecta (see
+  [Adversarial AI Considerations](adversarial-ai-considerations.md)).
 
 ---
 
-## What It Means for SOC Roles
+## 2. What changed since the 2026 edition
 
-### Analysts as Agent Supervisors
+### The "high-recall rules become viable" thesis is retired
 
-The Tier 1 analyst role transforms from "triage every alert manually" to "supervise AI triage quality and handle escalations." This is not a reduction in skill requirement -- it is an increase. Supervising an AI agent requires:
+The earlier version of this document argued that agentic triage relaxes the alert-volume
+constraint, so detection engineers could write broader, noisier rules and let the agent filter.
+The 2026 evidence contradicts that:
 
-- **Understanding what the AI can and cannot do**: Knowing when to trust the agent's recommendation and when to override it.
-- **Evaluating AI reasoning**: Reading the agent's narrative and identifying logical gaps or missed evidence.
-- **Recognizing AI failure modes**: Understanding that the agent may be confidently wrong (hallucination in narrative, missed correlation, over-reliance on a single enrichment source).
-- **Providing quality feedback**: Articulating why an override was made so the feedback improves the agent.
+- Four suspected agentic intrusion sessions on eight hosts produced more than 15,000 endpoint
+  behavior alerts, with peaks of 33 alerts per minute on one host. The rules fired; the problem
+  was volume, fragmentation, and containment speed, not recall (OBSERVED, 2026-12-11,
+  [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)).
+- In a cloud intrusion attributed to the CyberStrikeAI platform, all 78 alerts were medium or
+  low severity and only source-IP correlation tied them together (OBSERVED, AI role inferred,
+  2026-11-13,
+  [Elastic Security Labs](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)).
+- Benign coding agents already trip adversary-oriented endpoint rules; credential-access rules
+  were 56.2% of blocking hits in one vendor's June 2026 telemetry (OBSERVED, mid-2026,
+  [Sophos](https://www.sophos.com/blog/2607_agents_vs_telemetry)).
 
-This is harder than traditional alert triage, not easier. An analyst triaging alerts manually can develop intuition from repetition. An analyst supervising an AI agent must maintain that intuition while also critically evaluating automated reasoning that may be subtly wrong in ways that are not obvious.
+Writing broader rules on top of that does not move noise out of the queue; it moves it into the
+agent's context window and the token bill, and it buries the low-severity signals that
+correlation needs.
 
-### Detection Engineers as System Architects
+### The replacement thesis
 
-Detection engineers in an agentic SOC are responsible for the entire detection-triage pipeline, not just the rules:
-
-- **Rule design**: Writing rules with appropriate recall/precision tradeoffs for AI-assisted triage.
-- **Agent configuration**: Defining the investigation workflow the AI agent follows for each rule type or domain.
-- **Feedback loop maintenance**: Ensuring human validation data flows back to both the agent and the rules.
-- **Quality measurement**: Operating the Signal Quality Scoring and Detection Confidence Scoring systems to measure end-to-end effectiveness.
-
-### Threat Hunters Leverage AI as a Research Partner
-
-Threat hunters can use AI agents as investigation accelerators:
-
-- "Investigate all hosts that contacted this C2 domain in the last 90 days" -- the AI agent runs the queries, enriches the results, and produces a summary for each host.
-- "Find behavioral similarities between this confirmed compromise and any other endpoint activity" -- the AI agent compares process trees, network patterns, and file system activity across the environment.
-
-The hunter directs the investigation. The AI agent handles the mechanical work of running queries and synthesizing results.
+1. **Precision stays a rule-level obligation.** The agent is not the noise filter. A rule that
+   only works because an agent discards 90% of its output is a broken rule with an expensive
+   wrapper (see [Signal Quality Scoring](signal-quality-scoring.md)).
+2. **Correlation sits between rules and agents.** Low and medium alerts feed deterministic
+   correlation; correlated sessions and high-fidelity alerts feed agents and response
+   ([Alert Correlation Patterns](alert-correlation-patterns.md),
+   [catalog](../correlation-rules/correlation-rule-catalog.md)).
+3. **The unit of triage is the session, not the alert,** for any adversary operating at machine
+   tempo ([UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md)).
+4. **AI-closed alerts still count.** An alert an agent closes as benign stays in the correlation
+   input, down-weighted, not deleted. Correlation that filters on open workflow status alone is
+   starved by the very agents this document describes.
+5. **Investigation is where broad autonomy belongs; production change is where it does not.**
 
 ---
 
-## Architecture Components
+## 3. The core pattern: the reasoner is not the actuator
+
+> "The central problem is an asymmetry in the cost of being wrong."
+> -- Florian Roth (PRACTITIONER-OPINION, 2026-08-12,
+> [Nextron](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/))
+
+An attacker's agent that guesses wrong retries. A defender's agent that guesses wrong takes down
+a production server or disables an executive's account. Roth's architectural answer is to
+separate the reasoning agent from the component that changes the environment, put a policy layer
+between them, give the actuator narrow and temporary privileges, and keep an audit trail.
 
 ```
-┌─────────────┐     ┌───────────────────┐     ┌─────────────────┐
-│    SIEM     │────>│  Enrichment Layer  │────>│  AI Triage Agent │
-│  (Alerts)   │     │  (CMDB, AD, TI,   │     │                 │
-│             │     │   Vuln, Baseline)  │     │  - Investigate  │
-└─────────────┘     └───────────────────┘     │  - Correlate    │
-                                               │  - Decide       │
-                                               │  - Narrate      │
-                                               └────────┬────────┘
-                                                        │
-                                                        v
-                                               ┌─────────────────┐
-                                               │  Human Review    │
-                                               │  Queue           │
-                                               │                 │
-                                               │  - Escalations  │
-                                               │  - Spot checks  │
-                                               │  - Overrides    │
-                                               └────────┬────────┘
-                                                        │
-                                                        v
-                                               ┌─────────────────┐
-                                               │  Feedback Store  │
-                                               │                 │
-                                               │  - Dispositions │
-                                               │  - Overrides    │
-                                               │  - Accuracy     │
-                                               │    metrics      │
-                                               └────────┬────────┘
-                                                        │
-                                    ┌───────────────────┼───────────────────┐
-                                    v                                       v
-                           ┌─────────────────┐                    ┌─────────────────┐
-                           │  Agent Tuning   │                    │  Rule Tuning    │
-                           │                 │                    │                 │
-                           │  - Decision     │                    │  - Exclusions   │
-                           │    thresholds   │                    │  - Thresholds   │
-                           │  - Prompt       │                    │  - Field maps   │
-                           │    refinement   │                    │                 │
-                           └─────────────────┘                    └─────────────────┘
+   alerts, correlated sessions, entity context
+                    |
+                    v
+   +-----------------------------------+
+   |  REASONER (agent)                 |   read-only tools: SIEM query, entity store,
+   |  investigates, proposes           |   EDR process tree, TI lookup, case read
+   |  output: finding + proposed       |
+   |  action + evidence references     |
+   +-----------------+-----------------+
+                     | proposal (structured, schema-validated)
+                     v
+   +-----------------------------------+
+   |  POLICY LAYER (deterministic)     |   checks: action type, confidence, asset
+   |  allow / require approval / deny  |   criticality, scope, reversibility,
+   |                                   |   independent corroboration
+   +--------+----------------+---------+
+            | allow          | require approval
+            v                v
+   +----------------+   +-------------------+
+   |  ACTUATOR      |   |  HUMAN APPROVAL   |-----> actuator on approve
+   |  narrow, short |   |  queue            |
+   |  lived creds   |   +-------------------+
+   +-------+--------+
+           |
+           v
+   +-----------------------------------+
+   |  AUDIT LOG (append-only)          |   every proposal, decision, approver,
+   |  + kill switch + rollback         |   action, and result
+   +-----------------------------------+
 ```
 
-### SIEM (Alert Source)
+Rules for the split:
 
-No architectural change. The SIEM fires alerts as it always has. The difference is that alerts route to the AI triage agent instead of directly to analyst queues. The SIEM query layer should expose an API that the AI agent can call for correlation queries (search for related alerts, historical activity for an entity, etc.).
-
-### Enrichment Layer
-
-A middleware service that aggregates context from multiple sources and presents it through a unified API. The AI agent calls this API to enrich entities. Key data sources:
-
-- **CMDB/Asset Inventory**: Host ownership, department, criticality, OS, role
-- **Active Directory / Identity Provider**: User attributes, group memberships, privilege level, manager
-- **Threat Intelligence**: IOC reputation, threat actor attribution, campaign context
-- **Vulnerability Scanner**: Open vulnerabilities on the host, patch status, exposure score
-- **Behavioral Baseline**: Historical activity patterns for the entity (normal login times, typical process execution, usual network destinations)
-
-The enrichment layer should be cacheable and fast. The AI agent will call it for every alert. Latency here directly impacts triage throughput.
-
-### AI Triage Agent
-
-The core component. Implementation choices:
-
-- **LLM backbone**: A capable language model (a current frontier tier with tool use; see [cost-models.md](../docs/cost-models.md) for the September 2026 options) with tool-use capability.
-- **Tool definitions**: The agent has access to defined tools: SIEM query, enrichment lookup, EDR process tree query, ticket creation, etc.
-- **System prompt / context**: Includes the domain-aware entity framework, the rule's metadata and intent, the Signal Quality Score, and any domain-specific triage guidance.
-- **Output format**: Structured JSON (triage decision, confidence, evidence list) plus natural-language narrative.
-- **Guardrails**: The agent cannot take containment actions (isolate host, block IP, disable account) without human approval. Read-only investigative actions are permitted. Write actions (ticket creation, tag assignment) may be permitted for low-risk categories.
-
-### Human Review Queue
-
-A purpose-built interface (or integration with existing SOAR/ticketing) that presents:
-
-- The AI agent's triage recommendation
-- The evidence gathered during investigation
-- The AI's narrative explanation
-- One-click approve/override controls
-- Override reason capture (feeds back to agent tuning)
-
-The queue should be organized by AI confidence: low-confidence decisions get human review first.
-
-### Feedback Store
-
-A persistent data store tracking:
-
-- Every AI triage decision with its evidence and reasoning
-- Every human validation outcome (approve, override, reason)
-- Accuracy metrics over time (precision, recall, override rate by rule, by domain, by agent version)
-- This data feeds into Signal Quality Scoring (as disposition data) and into agent prompt tuning.
+- **The reasoner holds no write credentials for production.** It can open a case or attach a
+  note only if that write is itself classed as low potency by the policy layer.
+- **The policy layer is code, not prompt.** Controls in a system prompt are suggestions; controls
+  in the integration layer are enforcement (PRACTITIONER-OPINION, 2026-07-04,
+  [UnderDefense](https://underdefense.com/blog/ai-soc-guardrails/); also the CSA
+  [Agentic Cybersecurity Implementation Guide](https://labs.cloudsecurityalliance.org/agentic/agentic-cybersecurity-implementation-guide-v1/)).
+- **The actuator does not reason.** It executes a named, parameter-constrained action from an
+  allowlist, with credentials issued for that action and that scope.
+- **A proposal carries its evidence.** The policy layer can reject a proposal whose evidence
+  references do not resolve to real tool results (the fabricated-verdict failure in
+  [Where AI Fails](where-ai-fails.md)).
 
 ---
 
-## Current Maturity: An Honest Assessment
+## 4. The policy layer
 
-As of early 2026, most agentic SOC implementations are in early stages. Here is a realistic maturity assessment:
+### The six checks
 
-### What Works Today
+Roth names six inputs the policy layer evaluates before an action proceeds (2026-08-12, above):
 
-- **AI-assisted triage narration**: LLMs are good at synthesizing enrichment data into readable summaries. This saves analyst time even without autonomous triage decisions.
-- **Structured investigation playbooks with AI reasoning**: An AI agent following a defined investigation template (enrich, correlate, summarize) with tool-use works reliably for common alert types (phishing, malware, brute force).
-- **Natural language threat hunting**: Analysts describe what they want to find, AI translates to SIEM queries. This is productive today, with human review of query correctness.
-- **Report generation**: Weekly/monthly detection posture reports generated by AI from structured data are immediately useful.
+| Check | Question the policy answers | Example rule |
+|---|---|---|
+| Action type | Is this action class permitted at all for agents? | `disable_account` never at A3; `isolate_host` allowed at A3 only on the workstation class |
+| Confidence | Is the reasoner's confidence, calibrated on the golden set, above the bar for this action? | Use calibrated bands, not raw model self-report |
+| Asset criticality | How bad is a wrong action on this asset? | Domain controllers, identity providers, hypervisors, and production databases always require approval |
+| Scope | How many entities does the action touch? | One host at A3; more than one requires approval |
+| Reversibility | Can the action be undone fully and quickly? | Isolation with release: reversible. Credential reset: partially. Data deletion: irreversible, never |
+| Corroboration | How many independent signals agree? | At least two detections from different data sources or different rule families, not two alerts from the same rule |
 
-### What Was Measured in Production in 2026
+The UK NCSC rates automated defensive actions on a closely related set: potency, scope,
+criticality, rollout confidence, and recoverability, and recommends starting with low-potency
+advisory AI (PRACTITIONER-OPINION, 2026-09-21,
+[NCSC](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically)). The CISA-led joint
+guidance asks for low-risk tasks first, gradual autonomy, stop-and-escalate under uncertainty,
+and human approval for high-impact or irreversible actions (STANDARD, 2026-04/05,
+[Cyber Centre copy](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai)).
 
-The first numbers from teams running this architecture arrived between May and September 2026. They are single-organization and self-reported, and they agree with each other:
+### A policy as data
 
-- **Elastic's internal SOC** (Security Labs, Jul-Aug 2026): triage accuracy from 60% to 92% once agents received the rule's investigation guide and 30 days of closure reasons; LLM calls per alert from 19 to between 7 and 9 with stopping checklists and no-requery rules; $0.69 per Windows investigation with specialized agents versus $3.42 with one unified agent; and the operating rule "any check that can be resolved by a query should be a query."
-- **Anthropic's internal detection and response system** (mid-2026, via a third-party summary): false-positive rate from 33% to 7% and about 1,870 analyst hours saved in the first 30 days, with context drawn from chat, documents, code, and the data warehouse.
-- **Databricks' seventeen specialized triage agents** (Jul 2026, same summary): 18,000 low-severity alerts triaged in 30 days, a 3.2% escalation rate, escalated alerts about ten times likelier to be true positives, with deterministic filtering before any model call and full tracing.
+Keep the policy in version control next to the detection content, reviewed like a rule.
+Illustrative shape (not a product schema):
 
-Three design lessons follow. Specialized agents with a shared context layer beat one generalist on cost and accuracy. Precomputed context (investigation guides, closure reasons, the entity profile of [UC-32](../use-cases/ai-assisted-triage/32-entity-behavior-profile.md)) is what moves accuracy, not the model. And the loop needs stopping rules; without them the agent re-queries what it already knows.
+```yaml
+# policy/response-actions.yaml -- reviewed via pull request, owner: detection engineering
+actions:
+  isolate_host:
+    max_delegation: A3
+    allow_if:
+      asset_class: [workstation, developer_workstation]
+      asset_criticality_max: medium
+      scope_max_entities: 1
+      corroboration_min_independent_sources: 2
+      calibrated_confidence_min: 0.90
+    otherwise: require_approval
+    reversible: true
+    rollback: release_isolation
+    post_review_within: 4h
+  revoke_sessions_and_tokens:
+    max_delegation: A2          # human approves each one
+    note: "IP blocks do not revoke issued tokens; pair them"
+  disable_account:
+    max_delegation: A2
+    deny_if:
+      identity_class: [privileged_human, break_glass]
+  add_rule_exception:
+    max_delegation: A3          # only for the bounded classes in UC-03
+    require: [harness_pass, expiry_days_max_30]
+  modify_detection_rule:
+    max_delegation: A2          # never auto-merged
+kill_switch:
+  scope: all_agent_actuators
+  owner: soc_on_call
+```
 
-The counterweight is the trust data: 53% of organizations trust AI even for narrowly defined actions and 35% call AI their top risk (Arctic Wolf, 2026-07-28); 37% trust AI's detection and response ability (SANS AI Survey, 2026-08-17). Florian Roth's August 2026 framing is the one to build to: reasoning and enforcement architecturally separated, because in enforcement every false positive is a production incident.
-
-### What Is Emerging But Not Mature
-
-- **Autonomous triage decisions**: AI agents can make triage recommendations, but most organizations are not confident enough to let the AI close alerts without human review. The accuracy required to operate autonomously (>99% agreement with human analysts) has not been reliably demonstrated in production at scale.
-- **Dynamic investigation paths**: AI agents that deviate from predefined investigation templates based on findings are possible but difficult to validate. "What did the AI decide to skip, and was that the right call?" is hard to audit.
-- **Cross-domain investigation**: An AI agent that pivots from endpoint to network to cloud to identity during a single investigation requires tool access across all domains and the ability to reason about cross-domain relationships. This works in demos but is fragile in production.
-
-### What Is Aspirational
-
-- **Self-tuning detection rules**: AI agents that observe their own triage patterns and automatically modify detection rules to reduce false positives. This requires a level of trust in AI reasoning that most organizations are not prepared to extend.
-- **Fully autonomous incident response**: AI agents that detect, investigate, contain, and remediate without human intervention. The risk of an AI agent incorrectly isolating a production server or disabling a legitimate user account is too high for current confidence levels.
-- **Adversarial resilience**: AI agents that can detect and resist attacker manipulation of their inputs (adversarial examples in logs, deliberate triggering of AI blind spots). This is an active research area with no production solutions.
-
----
-
-## Risks and Failure Modes
-
-### 1. Automation Complacency
-
-When AI handles triage, analysts may stop critically evaluating the AI's work. "The AI said it's benign, so it must be benign." This is the most dangerous failure mode because it is invisible -- you do not know you have a problem until you miss a real incident.
-
-**Mitigation**: Mandatory spot-check rates. Force analysts to review a random sample of AI-closed alerts (e.g., 5% of all closures). Track the override rate on spot-checks as a leading indicator of complacency.
-
-### 2. Hallucinated Reasoning
-
-LLMs can produce confident, detailed narratives that are factually wrong. An AI agent might "see" a correlation that does not exist, "remember" threat intelligence it fabricated, or produce a logically coherent explanation for a conclusion that the evidence does not support.
-
-**Mitigation**: Require the AI agent to cite specific evidence for every claim in its narrative. The evidence must be verifiable by the reviewing analyst (specific log entry IDs, specific enrichment API responses). Narratives without cited evidence should be flagged for mandatory review.
-
-### 3. Data Quality Dependency
-
-An AI agent is only as good as the data it receives. If the enrichment layer returns stale CMDB data (host was reassigned 3 months ago but the record was not updated), the agent will make triage decisions based on wrong context. If the SIEM is missing logs from a data source, the agent will conclude there is no correlated activity when there actually is -- the data is just absent.
-
-**Mitigation**: Integrate data source health monitoring (from Signal Quality Scoring) into the agent's reasoning. The agent should factor data freshness and completeness into its confidence level. "I found no correlated network activity, but the firewall data source has been intermittent this week -- my confidence is reduced."
-
-### 4. Model Drift and Degradation
-
-LLM behavior can change across model versions. An agent tuned to work well with one model generation may behave differently on its successor. Prompt tuning is version-specific.
-
-**Mitigation**: Version-lock the model in production. Test new model versions against a benchmark set of alerts with known-good triage outcomes before deploying. Track accuracy metrics continuously and alert on degradation.
-
-### 5. Adversarial Manipulation
-
-A sophisticated attacker who understands the AI triage system could deliberately craft their activity to trigger benign-looking patterns in the AI's reasoning. For example, performing malicious actions that mimic known legitimate automation patterns, knowing the AI will close the alert.
-
-**Mitigation**: This is an unsolved problem at the industry level. Practical mitigations include: maintaining human-only review for high-severity alerts, rotating investigation strategies (so attackers cannot predict the AI's approach), and treating any AI-closed alert that later correlates with a confirmed incident as a critical failure requiring root cause analysis.
-
-### 6. Cost and Latency
-
-Running an LLM for every alert is expensive. At 1,000 alerts per day with an average investigation requiring 5 LLM calls, that is 5,000 API calls per day. At $0.03 per 1K input tokens and $0.06 per 1K output tokens (typical for capable models), with an average of 4K tokens per call, that is approximately $600-1,200 per month in API costs alone. At 10,000 alerts per day, costs scale to $6,000-12,000/month.
-
-Latency is also a concern. If each LLM call takes 2-5 seconds and an investigation involves 5-8 calls, triage takes 10-40 seconds per alert. For time-sensitive alerts, this may be too slow.
-
-**Mitigation**: Use AI triage selectively. Not every alert needs AI investigation. Low-severity, high-volume alerts can be triaged by simple deterministic rules (if Signal Quality Score > 80 and rule is well-tuned, fast-track the alert). Reserve AI triage for medium-confidence, ambiguous alerts where it adds the most value. Use smaller, faster models for initial classification and larger models for detailed investigation.
+The policy layer evaluates `identity_class` and `asset_criticality` from deterministic sources
+(the entity store, the asset inventory, [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)),
+never from the reasoner's description of the asset.
 
 ---
 
-## Getting Started: A Practical Progression
+## 5. Delegation levels per agent function
 
-### Phase 1: AI-Assisted Narration (Low Risk)
+The [maturity model](../maturity-model/README.md) (section 3)
+defines A0 Manual, A1 Assist, A2 Propose, A3 Act within guardrails, and A4 Delegated, set per
+behavior and capped by the underlying DEBMM tier. For agent design, the 2027 ceilings are:
 
-Deploy AI to generate narrative summaries for alerts that are still triaged by humans. The AI does not make decisions -- it summarizes enrichment data into readable text. Analysts benefit from faster context gathering. You learn what the AI gets right and wrong with zero risk to triage quality.
+| Agent function | 2027 ceiling | Condition for the ceiling | Use case |
+|---|---|---|---|
+| Read-only investigation and evidence collection | A3 | Tool allowlist, budgets, audit log, trajectory-graded golden set | [UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md) |
+| Verdict that closes an alert | A2 | Closure is a human decision; agent verdicts are routing signals. Sampled audit of agent-suggested closures | UC-11 |
+| Session reconstruction and incident narrative | A2 | False-merge and over-split rates measured on a correlation golden set | [UC-12](../use-cases/ai-assisted-triage/12-alert-cluster-narrative-synthesis.md) |
+| Rule exception or exclusion | A3 for bounded classes, else A2 | Harness proves the exclusion drops no positive test; expiry; rollback | [UC-03](../use-cases/alert-analysis/03-automated-rule-tuning-recommendations.md) |
+| New or changed detection rule | A2 | Detection-as-code pipeline with tests; never auto-merged | [UC-19](../use-cases/rule-content-engineering/19-detection-rule-generation.md) |
+| Test execution in an isolated environment | A3 | Catalog-restricted techniques, isolated account, run markers | [UC-26](../use-cases/rule-content-engineering/26-continuous-detection-validation.md) |
+| Containment recommendation | A2 | Policy-layer classification attached to every recommendation | [UC-38](../use-cases/ai-assisted-triage/38-reversibility-gated-response.md) |
+| Pre-authorized reversible containment | A3 | Section 6 conditions; Tier 4 program only | UC-38 |
+| Model call inside detection logic | A3 inside the rule engine | Deterministic prefilter, residuals only, logged verdict, eval set | [UC-39](../use-cases/rule-content-engineering/39-llm-in-the-rule.md) |
+| Oversight of the agents themselves | A1 | Humans own oversight | [UC-20](../use-cases/strategic/20-analyst-workflow-optimization.md) |
 
-Duration: 1-3 months.
-
-### Phase 2: AI Triage Recommendations (Moderate Risk)
-
-Deploy AI to make triage recommendations alongside the narration. Analysts still review every alert but see the AI's suggestion. Track agreement rate. When the AI's recommendation matches the analyst's decision >90% of the time for a specific rule/domain, consider moving to Phase 3 for that rule/domain.
-
-Duration: 3-6 months.
-
-### Phase 3: AI Triage with Spot-Check (Managed Risk)
-
-For high-agreement rule/domain pairs, allow the AI to close alerts autonomously with mandatory spot-check sampling. Analysts review 100% of escalations and a random sample (5-10%) of closures. Track override rates on spot-checks.
-
-Duration: 6-12 months, expanding gradually.
-
-### Phase 4: Full Agentic Triage (Higher Risk, Higher Reward)
-
-Expand autonomous triage to most alert types. Analysts focus on escalation investigation, spot-check oversight, and feedback provision. Detection engineers focus on rule development, agent tuning, and quality measurement.
-
-Duration: Ongoing. Most organizations will reach Phase 3 before considering Phase 4. Phase 4 requires sustained demonstration of AI accuracy across diverse alert types and attack scenarios.
+A4 (humans set policy and audit outcomes) is PREDICTED for 2027 and only for investigation and
+evidence collection. Roth's own framing agrees: "Investigation, threat hunting and evidence
+collection are much better targets for broad autonomy" (2026-08-12, above).
 
 ---
 
-## Measuring Success
+## 6. Response autonomy and pre-authorized containment
 
-### Quantitative Metrics
+The containment action itself is deterministic. The 2026 reference implementations are a rule
+plus an orchestration step, not a model:
 
-- **AI accuracy**: Percentage of AI triage decisions that match human analyst judgment (measured via spot-checks and override tracking)
-- **Mean time to triage (MTTT)**: Time from alert generation to triage decision. Should decrease with AI assistance.
-- **Analyst throughput**: Alerts effectively triaged per analyst per shift. Should increase.
-- **Detection coverage**: Number of techniques with Functional or Strong Detection Confidence. Should increase as broader rules become viable.
-- **False negative rate**: Incidents discovered through means other than detection rules (third-party notification, user report). Should not increase. If it does, AI triage may be closing real positives.
+- An ES|QL rule over endpoint alerts plus an Elastic Workflow on a five-minute schedule that
+  isolates the host (about three seconds) and opens a case (OBSERVED design, 2026-12-11,
+  [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection)).
+- A cloud function that deactivates the access key and applies a token-issue-time deny policy
+  (OBSERVED design, 2026-11-13,
+  [Elastic](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion)).
 
-### Qualitative Indicators
+The AI role is bounded: assess corroboration, classify the proposed action against the policy,
+and write the post-action narrative. That is why UC-38 is a recommendation use case with an A3
+exception, not an autonomous-response use case.
 
-- Analyst satisfaction: Are analysts finding the AI narrations useful? Are they trusting the triage recommendations?
-- Investigation depth: Are incidents investigated more thoroughly with AI assistance (more enrichment, more correlation)?
-- Feedback loop health: Are analysts providing override reasons? Is the data being used to improve the agent?
+### Why containment speed matters now
 
-The agentic SOC is not a destination. It is an iterative process of expanding AI's role as trust is earned through measured performance. The architecture supports this iteration -- each phase builds on the data and confidence gained in the previous phase.
+Per-operation blocking did not stop agentic sessions: one host logged more than 5,000 denied
+alerts and the session stayed active for 11 hours, because the frameworks route around each
+block (OBSERVED, 2026-12-11, Elastic above). Elastic's lesson from the cloud case: high-fidelity
+rules should drive automated response; low and medium rules should feed correlation (2026-11-13,
+above).
+
+### Why containment needs a policy anyway
+
+Over-containment is the measured failure. In one preprint, a frontier incident-response agent
+contained 100% of true threats with an 82.5% false-positive rate (OBSERVED research, 2026-01,
+[arXiv 2601.21083](https://arxiv.org/html/2601.21083)). At A3, every false positive is a
+self-inflicted outage.
+
+### Pre-authorization conditions (all must hold)
+
+1. The action is on the pre-authorized list in the policy file, with a named rollback.
+2. The trigger is a high-fidelity detection or a correlation rule, not an agent verdict alone.
+3. At least two independent signals agree (different data sources or rule families).
+4. The asset is in an ordinary class (workstation, non-critical server); identity providers,
+   domain controllers, privileged and break-glass accounts always require approval (Roth's
+   tiering: temporary containment of ordinary workstations "when several independent signals
+   agree"; human approval for critical servers, identity, privileged accounts).
+5. A kill switch exists and has been exercised in the last quarter.
+6. Every action gets a human post-review within a defined window, and the over-containment rate
+   is tracked as a promotion and demotion metric
+   ([Roadmap](../maturity-model/roadmap.md)).
+
+### What containment does not do
+
+- Isolation does not undo actions already executed.
+- IP blocks do not revoke stolen credentials or issued tokens. Pair blocks with session and token
+  revocation; some identity-provider tokens remain valid for 60 to 90 minutes without continuous
+  access evaluation, and cloud role-session revocation does not affect long-term access keys
+  (VENDOR-CLAIM, 2026-11-13,
+  [Elastic](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex)).
+- Containment buys time; it is not eradication.
+
+---
+
+## 7. The tool layer: MCP, scoped credentials, read-only by default
+
+The Model Context Protocol (MCP) is the default way agents reach SIEM, case, and enrichment
+tools in 2026. Treat every MCP server as a privileged integration.
+
+### Design rules
+
+| Rule | Why |
+|---|---|
+| One identity per agent, with an owner, an expiry, and a revocation path | Agents are non-human identities; resolve and govern them in [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md) and [Prerequisite 06](../prerequisites/06-agent-infrastructure.md) |
+| Read-only tool set by default; write tools in a separate server or role | A prompt-injected reasoner with only read tools cannot change state |
+| Allowlist tools and parameters in the wrapper, not the prompt | `query(index in [alerts, endpoint], range <= 24h)`, not arbitrary indices |
+| Result size limits | Bounds context bloat and verbose exfiltration |
+| Tool results are delimited as untrusted data | Tool output goes into the model context with no equivalent of connection-time vetting (OWASP; see the adversarial doc) |
+| Budgets per investigation: tool calls, tokens, wall clock | Bounds runaway loops and cost amplification |
+| Separate approval gate for suppression and exception writes | Suppression is the quietest way to blind a SOC (PRACTITIONER-OPINION, 2026-07-04, UnderDefense above) |
+| MCP server configuration reviewed as code, versions pinned | Tool-description changes are dependency updates; rug pulls redefine tools after approval |
+
+### The Elastic example
+
+- **Agent Builder** exposes an MCP endpoint at `{KIBANA_URL}/api/agent_builder/mcp` (with a
+  space-aware variant), authenticated with an Elasticsearch API key; tools are defined through a
+  tools API, typically as ES|QL queries (VENDOR-CLAIM, 9.x era, undated,
+  [Elastic Search Labs](https://www.elastic.co/search-labs/blog/agent-builder-mcp-reference-architecture-elasticsearch)).
+  Design implication: define narrow ES|QL tools ("alerts for this host.id in the last 24 hours",
+  "entity risk and criticality for this user.id") rather than handing the agent a free-form query
+  tool, and issue the API key with a role that grants read on exactly those indices.
+- **Elastic Security MCP App** renders alert triage, Attack Discovery, cases, rules, and ES|QL
+  hunting views inside MCP hosts. It connects with the analyst's own API key so existing RBAC
+  applies, requires human approval before cases are created or alerts closed, and passes the
+  model compact summaries while the UI loads full data separately (VENDOR-CLAIM, 2026-05-12,
+  [Elastic](https://www.elastic.co/security-labs/elastic-security-mcp-app)). That is the
+  reasoner/actuator split in product form: the model proposes, the analyst's click acts.
+- **Elastic Workflows** is the deterministic actuator in the Elastic example (isolate, open case,
+  notify); Elastic reported human-in-the-loop approval, version history, and rollback added in
+  2026 (VENDOR-CLAIM, 2026-07-31,
+  [coverage](https://securityboulevard.com/2026/08/elastic-expands-attack-discovery-to-push-security-teams-toward-alert-zero/)).
+  Verify feature availability for your version against release notes.
+
+Illustrative tool manifest (not a product schema):
+
+```yaml
+agent: triage-investigator
+identity: svc-agent-triage            # registered NHI, owner: soc-engineering, expiry 90d
+mcp_servers:
+  - name: siem-read
+    tools:
+      - alerts_for_entity:    {params: {entity_id: string, lookback_max: 24h}, max_rows: 200}
+      - process_tree:         {params: {host_id: string, process_entity_id: string}}
+      - entity_context:       {params: {entity_id: string}}   # entity store, risk, criticality
+  - name: case-write          # separate server, separate key
+    tools:
+      - add_case_note:        {policy: low_potency}
+      - propose_action:       {policy: route_to_policy_layer}  # never executes
+budgets: {tool_calls: 25, tokens: 200000, wall_clock: 10m}
+on_budget_exhausted: escalate_to_human
+```
+
+---
+
+## 8. The context layer: precompute, then reason
+
+The 2026 production reports agree that precomputed context moves accuracy more than the model
+does. All are single-organization and self-reported:
+
+- Elastic's internal SOC reported triage accuracy rising from 60% to 92% once agents received
+  each rule's investigation guide and 30 days of closure reasons; LLM calls per alert falling
+  from 19 to 7-9 with stopping checklists and no-requery rules; and $0.69 per Windows
+  investigation with specialized agents versus $3.42 with one unified agent. Its operating rule:
+  "any check that can be resolved by a query should be a query" (VENDOR-CLAIM, 2026-07 to
+  2026-08,
+  [Elastic](https://www.elastic.co/security-labs/blog/alert-triage-agentic-soc-self-correcting-agents),
+  [fewer calls](https://www.elastic.co/security-labs/blog/ai-agent-optimization-production-scale)).
+- Anthropic reported its false-positive rate falling from 33% to 7% and about 1,870 analyst hours
+  saved in 30 days; Databricks reported seventeen specialized agents triaging 18,000 low-severity
+  alerts in 30 days at a 3.2% escalation rate, with deterministic filtering before any model call
+  (VENDOR-CLAIM, May to Jul 2026, via a third-party summary,
+  [LimaCharlie](https://www.limacharlie.io/blog/agentic-alert-triage%E2%80%93works-anthropic-databricks)).
+
+Design lessons:
+
+1. **Specialized agents over one generalist,** sharing one deterministic context layer.
+2. **Precompute what a query can answer:** the [Entity Behavior Profile](entity-behavior-profile.md),
+   the rule's investigation guide ([UC-15](../use-cases/rule-content-engineering/15-llm-investigation-guide-generation.md)),
+   recent dispositions with reason codes, asset criticality, identity class.
+3. **Carry staleness flags.** Every precomputed input says when it was computed and whether it is
+   complete; the agent lowers confidence when a flag is set.
+4. **Stopping rules.** A checklist of what "enough evidence" means per alert family, and a
+   no-requery rule, or the agent re-asks what it already knows.
+
+The counterweight is trust: 53% of surveyed organizations trust AI for narrowly defined actions
+and 35% name AI their top risk (VENDOR-CLAIM survey, 2026-07-28,
+[Arctic Wolf](https://www.globenewswire.com/news-release/2026/07/28/3334357/0/en/Arctic-Wolf-2026-Trends-Report-Reveals-AI-Trust-Gap-as-Organizations-Race-to-Modernize-Security-Operations-for-the-Age-of-AI.html)).
+
+---
+
+## 9. Evaluation: grade the trajectory, not just the answer
+
+An agent that reaches the right verdict without running the queries that justify it is lucky,
+not correct. Evaluation design for 2027:
+
+| Element | What it is | Source |
+|---|---|---|
+| Golden set per agent function | Labeled inputs with separate answer keys per data set | [Validation Harness](validation-harness.md) |
+| Only-the-model-varies harness | Same agent, skills, tools, and data; swap the model to compare | Elastic benchmark (VENDOR-CLAIM, 2026-08-05, [Elastic](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc)) |
+| Tool-evidence cap | Answers without the required tool calls are capped (Elastic caps them at 6/10) | Same |
+| Trajectory grading | Score the investigation path; Alert-Bench found no configuration best across models and self-revising configurations ranked last in 5 of 6 model-scenario pairs | OBSERVED research, 2026-12, [arXiv 2612.08243](https://arxiv.org/pdf/2612.08243) |
+| False escalation as well as misses | A triage agent that escalates everything has perfect recall and no value | Maturity model Tier 2 gate |
+| Correlation golden set | Known multi-alert intrusions; grade false merges and over-splits | Elastic benchmark grades Attack Discovery on finding all 8 seeded intrusions without merging or over-splitting |
+| Over-containment rate | For any agent that proposes or takes containment | arXiv 2601.21083, above |
+
+Promotion from A2 to A3 for any function requires a passing harness run on the current model,
+prompt, and tool set, and a defined demotion trigger (for example, a regression on the golden
+set, a missed true positive in sampled audit, or an over-containment event). Both are specified
+in the [Roadmap](../maturity-model/roadmap.md).
+
+---
+
+## 10. Audit: what every agent action leaves behind
+
+Log one record per agent step, append-only, outside the agent's write scope:
+
+| Field | Purpose |
+|---|---|
+| agent identity, agent version, model ID, prompt version, tool-set version | Reproduce and attribute |
+| input reference (alert IDs, session ID, case ID) | Tie to the triggering data |
+| each tool call: tool, parameters, result hash, row count, latency | Replay the trajectory; detect parameter abuse |
+| output: finding, proposed action, confidence, evidence references | Check that evidence resolves |
+| policy decision: allow, approve, deny, rule that fired | Audit the policy layer itself |
+| approver identity and time, or "pre-authorized" | Accountability: "the analyst is the one responsible for the actions they take, not the AI" (Allie Mellen, PRACTITIONER-OPINION, 2025-05-21, [Tines Q&A](https://www.tines.com/blog/autonomous-soc-forrester-q-a/)) |
+| action result and rollback status | Post-review and over-containment rate |
+
+The audit log is also detection telemetry. Agent tool-call rate deviations, budget exhaustion
+loops, and calls outside the usual parameter range feed the Tier 8 agent-plane correlation rules
+([catalog](../correlation-rules/correlation-rule-catalog.md)) and
+[UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md).
+
+OpenTelemetry GenAI agent and MCP span conventions exist but are still in Development status
+(STANDARD, 2026,
+[OpenTelemetry](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-agent-spans/)). Use them
+as an export format if convenient; keep your internal audit schema stable and do not let
+detection content depend on attribute names that may change.
+
+---
+
+## 11. The feedback loop, revised
+
+```
+rules -> correlation -> agent investigation -> human decision -> dispositions
+  ^                                                                 |
+  |            (reason codes, evidence, agent vs human delta)       |
+  +---- UC-03 tuning proposals <---- reviewed training feedback <---+
+                  |
+                  +---- agent golden set (stable, NOT updated from feedback)
+```
+
+Rules for the loop:
+
+- **Dispositions carry reason codes,** not just open and closed. They drive tuning proposals in
+  [UC-03](../use-cases/alert-analysis/03-automated-rule-tuning-recommendations.md).
+- **Operational feedback and training feedback are separate.** Overrides route work in real time;
+  they become prompt examples or evaluation data only after review (feedback poisoning in the
+  [adversarial doc](adversarial-ai-considerations.md)).
+- **The golden set is stable and independent of feedback.** A regression after a feedback ingest
+  is a tripwire.
+- **Agent dispositions are not ground truth.** An agent-closed alert that later appears in a
+  confirmed incident is a root-cause event for both the rule and the agent (false-negative
+  triage, a DEBMM Tier 3 behavior).
+- **Agent-aware tuning:** tune known-good agent signatures; never exempt risky behavior because a
+  trusted coding agent is in the process tree (OBSERVED, 2026-08-07,
+  [Elastic](https://www.elastic.co/security-labs/coding-agent-launchagent-tunnel-detection);
+  Sophos above).
+
+---
+
+## 12. Roles
+
+- **Analysts become reviewers and owners of decisions.** Reviewing confident machine output is
+  harder than triaging from scratch, and harder still for juniors; Chuvakin notes hallucination
+  turns analysts from operators into reviewers (PRACTITIONER-OPINION, 2025-12-03,
+  [Google Cloud CISO blog](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396)).
+  Keep a development path that is not review-only ([Prerequisite 03](../prerequisites/03-human-element.md)).
+- **Detection engineers own the pipeline end to end:** rules, correlation, the policy file, agent
+  tool definitions, and the golden sets. Elastic's framing: "The human is not removed from the
+  loop; they are moved to the top of it" (VENDOR-CLAIM, 2026,
+  [Elastic](https://www.elastic.co/security-labs/why-2026-is-the-year-to-upgrade-to-an-agentic-ai-soc)).
+- **Hunters direct, agents fetch.** Hypothesis and judgment stay human; query execution and
+  summarization go to the agent at A3.
+- **Someone owns the agents as systems:** identity, versions, evaluations, kill switch, and
+  incident response for the agent itself.
+
+---
+
+## 13. Failure modes and adversarial pressure
+
+Do not duplicate here; read the two companion documents:
+
+- [Where AI Fails](where-ai-fails.md): fabricated verdicts without tool calls, calibration drift,
+  correlation starvation, false merges, over-containment, silent tool failure, verification burden.
+- [Adversarial AI Considerations](adversarial-ai-considerations.md): prompt injection through log
+  fields, tool poisoning and rug pulls, attacks on agent configuration files, AI gateways, API
+  keys, and evaluation sandboxes.
+
+Two design consequences belong here. First, a reasoner that reads untrusted content and also
+holds write tools is a confused deputy; split them (section 3). Second, hosted frontier APIs
+refused to analyze forensic payloads during one 2026 incident, so keep a self-hosted analysis
+model available for incident response (OBSERVED, relayed by Elastic, 2026-07-31,
+[Elastic](https://www.elastic.co/security-labs/threat-command/ai-agent-attack-detection-hugging-face-breach)).
+
+---
+
+## 14. Progression
+
+The earlier four-phase progression maps onto the delegation scale. The gates live in the
+[Roadmap](../maturity-model/roadmap.md); the summary:
+
+| Step | Delegation | Entry evidence | Typical DEBMM tier |
+|---|---|---|---|
+| Narration and summaries for human-triaged alerts | A1 | AI policy, sanctioned tools, audit log | 0-1 |
+| Verdicts and proposals, human decides each | A2 | Golden set per function; false escalation measured | 1-2 |
+| Read-only investigation runs on its own; bounded exclusion classes auto-applied | A3 (narrow) | Trajectory-graded harness pass; sampled audit; rollback; kill switch | 2-3 |
+| Pre-authorized reversible containment on ordinary assets | A3 (response) | Policy file, corroboration rule, over-containment rate tracked | 4 |
+| Policy-and-audit operation for investigation only | A4 | PREDICTED for 2027; research topic, not a deployment target | 4 |
+
+---
+
+## 15. Measuring success
+
+- **Agent precision and recall on the golden set,** including false escalation, per function and
+  per model version.
+- **Trajectory quality:** share of verdicts with complete tool evidence.
+- **Override rate on sampled audit,** by rule family and by analyst (complacency and poisoning
+  both show up here).
+- **Over-containment rate** and time-to-rollback for any containment at A2 or A3.
+- **Correlation false-merge and over-split rate** for AI session grouping.
+- **Event-to-alert and alert-to-containment latency** for high-fidelity detections.
+- **False negatives found outside detection** (third-party notice, user report). If this rises
+  after an agent promotion, demote first and investigate second.
+- **Cost per investigation and per incident,** tracked against budget caps
+  ([Cost Models](../docs/cost-models.md)).
+
+---
+
+## Sources
+
+- Roth, [Why Defensive AI Has a Harder Job Than Offensive AI](https://www.nextron-systems.com/2026/08/12/why-defensive-ai-has-a-harder-job-than-offensive-ai/) (PRACTITIONER-OPINION, 2026-08-12)
+- UK NCSC, [One does not simply defend agentically](https://www.ncsc.gov.uk/blogs/one-does-not-simply-defend-agentically) (PRACTITIONER-OPINION, 2026-09-21)
+- CISA and partners, [Careful Adoption of Agentic AI Services](https://cyber.gc.ca/en/guidance/careful-adoption-agentic-ai) (STANDARD, 2026-04/05)
+- Elastic Security Labs, [agentic attack endpoint telemetry](https://www.elastic.co/security-labs/threat-command/agentic-attack-endpoint-telemetry-detection) (OBSERVED, 2026-12-11)
+- Elastic Security Labs, [CyberStrikeAI AWS intrusion](https://www.elastic.co/security-labs/threat-command/cyberstrikeai-aws-cloudtrail-intrusion) (OBSERVED, 2026-11-13)
+- Elastic Security Labs, [agentic offensive frameworks detection](https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex) (VENDOR-CLAIM, 2026-11-13)
+- Elastic Security Labs, [LLM benchmarking for the agentic SOC](https://www.elastic.co/security-labs/llm-benchmarking-agentic-soc) (VENDOR-CLAIM, 2026-08-05)
+- Elastic Security Labs, [Elastic Security MCP App](https://www.elastic.co/security-labs/elastic-security-mcp-app) (VENDOR-CLAIM, 2026-05-12)
+- Elastic Search Labs, [Agent Builder MCP reference architecture](https://www.elastic.co/search-labs/blog/agent-builder-mcp-reference-architecture-elasticsearch) (VENDOR-CLAIM, undated)
+- Elastic Security Labs, [living off the coding agent](https://www.elastic.co/security-labs/coding-agent-launchagent-tunnel-detection) (OBSERVED, 2026-08-07)
+- Elastic Security Labs, [60% to 92% triage accuracy](https://www.elastic.co/security-labs/blog/alert-triage-agentic-soc-self-correcting-agents) and [fewer LLM calls](https://www.elastic.co/security-labs/blog/ai-agent-optimization-production-scale) (VENDOR-CLAIM, 2026-07 to 2026-08)
+- LimaCharlie, [Anthropic and Databricks triage summary](https://www.limacharlie.io/blog/agentic-alert-triage%E2%80%93works-anthropic-databricks) (VENDOR-CLAIM, 2026)
+- arXiv [2601.21083](https://arxiv.org/html/2601.21083) over-containment (OBSERVED research, 2026-01); arXiv [2612.08243](https://arxiv.org/pdf/2612.08243) Alert-Bench (OBSERVED research, 2026-12)
+- Sophos X-Ops, [agents vs telemetry](https://www.sophos.com/blog/2607_agents_vs_telemetry) (OBSERVED, mid-2026)
+- UnderDefense, [AI SOC guardrails](https://underdefense.com/blog/ai-soc-guardrails/) (PRACTITIONER-OPINION, 2026-07-04); CSA, [Agentic Cybersecurity Implementation Guide](https://labs.cloudsecurityalliance.org/agentic/agentic-cybersecurity-implementation-guide-v1/)
+- Chuvakin, [The Agentic SOC](https://security.googlecloudcommunity.com/ciso-blog-77/the-agentic-soc-humans-agents-and-the-future-of-defense-6396) (PRACTITIONER-OPINION, 2025-12-03)
+- Mellen, [Autonomous SOC Q&A](https://www.tines.com/blog/autonomous-soc-forrester-q-a/) (PRACTITIONER-OPINION, 2025-05-21)
+- OpenTelemetry, [GenAI agent spans](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-agent-spans/) (STANDARD, Development status)
