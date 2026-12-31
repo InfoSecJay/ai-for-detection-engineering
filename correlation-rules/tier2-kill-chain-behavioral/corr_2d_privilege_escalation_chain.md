@@ -31,7 +31,7 @@ FROM .alerts-security.alerts-*
        wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
        techniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.id, "|"), ""), "|"),
        subtechniques = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.threat.technique.subtechnique.id, "|"), ""), "|"),
-       identity_alias = user.name
+       identity_alias = TO_LOWER(user.name)
 | WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL

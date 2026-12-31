@@ -36,7 +36,7 @@ FROM .alerts-security.alerts-*
 | LOOKUP JOIN lookup-domain-map ON event.dataset
 | WHERE domain_category IN ("email", "endpoint", "ai_platform")
 // Email alerts usually carry an address, endpoint alerts an account name. Resolve both to one person.
-| EVAL identity_alias = COALESCE(user.email, user.name)
+| EVAL identity_alias = TO_LOWER(COALESCE(user.email, user.name))
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL
     identity_key = COALESCE(canonical_user_id, identity_alias),

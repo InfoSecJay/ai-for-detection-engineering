@@ -30,7 +30,7 @@ FROM .alerts-security.alerts-*
 // Expand recipients only when no user field exists, so user-bearing alerts are not duplicated.
 | EVAL email_rcpt = CASE(user.name IS NULL AND user.email IS NULL, email.to.address, NULL)
 | MV_EXPAND email_rcpt
-| EVAL identity_alias = COALESCE(user.name, user.email, email_rcpt)
+| EVAL identity_alias = TO_LOWER(COALESCE(user.name, user.email, email_rcpt))
 | WHERE identity_alias IS NOT NULL
 // Never re-count correlation output (the catalog's own alerts carry user.name too)
 | EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),

@@ -31,7 +31,7 @@ FROM .alerts-security.alerts-*
     AND user.name IS NOT NULL
 | EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
        wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
-       identity_alias = user.name
+       identity_alias = TO_LOWER(user.name)
 | WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL
@@ -111,7 +111,7 @@ FROM .alerts-security.alerts-*
 
 ### Variant B: Host
 
-Same query with these changes: filter `host.name IS NOT NULL AND host.name != ""`; drop the identity lookup and class filter; `BY host.name`; `RENAME host.name AS entity_value` around the baseline lookup; `entity_type = "host"`; collect `VALUES(user.name)`. Start host thresholds higher (velocity 8x, z-score 3.5) because host baselines vary more.
+Same query with these changes: filter `host.name IS NOT NULL AND host.name != ""`; drop the identity lookup and class filter; `EVAL host_key = TO_LOWER(host.name)` and `BY host_key`; `RENAME host_key AS entity_value` around the baseline lookup (TF-06 writes lowercase host keys); `entity_type = "host"`; collect `VALUES(user.name)`. Start host thresholds higher (velocity 8x, z-score 3.5) because host baselines vary more.
 
 ## Strategy
 

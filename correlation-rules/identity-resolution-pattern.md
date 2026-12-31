@@ -38,14 +38,14 @@ Two indexes, both in lookup index mode (for example, in Elastic, `index.mode: lo
 2. **`lookup-identity-alias`** -- one row per observed alias, keyed `identity_alias`, carrying the canonical ID and the fields rules need. Derived from the record index by transform [TF-12](../transforms/tf-12-identity-alias.md). This is what catalog rules join at query time:
 
 ```esql
-| EVAL identity_alias = user.name
+| EVAL identity_alias = TO_LOWER(user.name)
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL principal = COALESCE(canonical_user_id, identity_alias)
 ```
 
 `LOOKUP JOIN` needs an exact key match, so the alias index must contain every observed form (`CORP\jsmith`, `jsmith`, `jsmith@corp.example`, the ARN). Normalizing case at both ends (for example, `TO_LOWER(user.name)` and lowercase aliases) avoids a whole class of misses.
 
-**Catalog convention.** Every catalog rule joins `lookup-identity-alias` on a computed `identity_alias` column (usually `user.name`; CORR-1A, CORR-5E, and CORR-7D coalesce `user.email` and recipient addresses into it) and reads `canonical_user_id`, `identity_class`, `is_privileged`, `expected_domains`, and `nhi_owner` from it. No rule joins `lookup-identity-resolution` directly; that index is the record of truth behind the alias view. The catalog queries use the alias as logged; if you store lowercase aliases, wrap the `identity_alias` EVAL in `TO_LOWER` in every rule at once, not rule by rule. See the [catalog conventions](correlation-rule-catalog.md#conventions).
+**Catalog convention.** Every catalog rule joins `lookup-identity-alias` on a computed `identity_alias` column (usually `user.name`; CORR-1A, CORR-5E, and CORR-7D coalesce `user.email` and recipient addresses into it) and reads `canonical_user_id`, `identity_class`, `is_privileged`, `expected_domains`, and `nhi_owner` from it. No rule joins `lookup-identity-resolution` directly; that index is the record of truth behind the alias view. Aliases are stored lowercase, so every catalog rule wraps its `identity_alias` EVAL in `TO_LOWER`. See the [catalog conventions](correlation-rule-catalog.md#conventions).
 
 ### `lookup-identity-alias` mapping
 
@@ -89,14 +89,14 @@ Two indexes, both in lookup index mode (for example, in Elastic, `index.mode: lo
 
 ## Population
 
-This is an ETL responsibility. Sources:
+On Elastic this is integrations plus one transform, not a custom ETL job: the Entity Analytics integrations (Active Directory, Entra ID, Okta) deliver one document per user and device, a `@custom` ingest pipeline normalizes each into the fields below, and [TF-12](../transforms/tf-12-identity-alias.md) writes both lookups. Principals no directory holds (cloud roles, Kubernetes service accounts, agents, MCP clients) are loaded from Git into `identity-extra`, which TF-12 also reads. The data streams and fields are in the [integration map](../transforms/integrations.md). On another platform it is an ETL responsibility with the same sources:
 
 1. **Record of truth for humans**: HR or identity governance (canonical ID, status, manager).
 2. **Directory and IdP**: sAMAccountName, UPN, object IDs, groups, service principals, app registrations, IdP agent identities with owner and sponsor (for example, Entra Agent ID or an IdP agent SSO feature; see UC-33 references).
 3. **Cloud IAM**: users, roles, instance and workload roles, role-session naming conventions, cross-account trust.
 4. **Kubernetes and workload identity**: service accounts per namespace, workload identity bindings to cloud roles.
 5. **Agent registries and AI platforms**: MCP server inventory and OAuth client IDs, AI-gateway virtual keys, LLM provider organization keys, the SOC's own agents ([prerequisites/06-agent-infrastructure.md](../prerequisites/06-agent-infrastructure.md)).
-6. **Reconciliation job**: deterministic joins (email to UPN to sAMAccountName; role to owner), then writes the record index with every alias in a multivalued `aliases` field. Transform [TF-12](../transforms/tf-12-identity-alias.md) derives the alias index from it, so the two cannot drift. Ambiguous links go to the UC-33 adjudication queue; they are not guessed into the alias index.
+6. **Reconciliation** (TF-12 on Elastic): deterministic joins (email to UPN to sAMAccountName; role to owner), then writes the record index with every alias in a multivalued `aliases` field. Transform [TF-12](../transforms/tf-12-identity-alias.md) derives the alias index from it, so the two cannot drift. Ambiguous links go to the UC-33 adjudication queue; they are not guessed into the alias index.
 
 Cadence: hourly for status, class, privilege, and group changes; daily for descriptive fields; event-driven where an identity event stream exists. Short-lived identities (minutes) will not be in an hourly table; CORR-7E handles churn of short-lived service accounts from raw events, see the [catalog](correlation-rule-catalog.md).
 

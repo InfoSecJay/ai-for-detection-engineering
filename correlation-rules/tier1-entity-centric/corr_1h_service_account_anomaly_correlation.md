@@ -29,7 +29,7 @@ FROM .alerts-security.alerts-*
     AND user.name IS NOT NULL
 | EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
        wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
-       identity_alias = user.name
+       identity_alias = TO_LOWER(user.name)
 | WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 // Identity resolution decides what is non-human; no name patterns
 | LOOKUP JOIN lookup-identity-alias ON identity_alias

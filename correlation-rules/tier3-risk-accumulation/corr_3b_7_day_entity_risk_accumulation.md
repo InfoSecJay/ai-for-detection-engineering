@@ -33,7 +33,7 @@ FROM .alerts-security.alerts-*
     AND kibana.alert.severity IN ("low", "medium", "high", "critical")
 | EVAL rule_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.rule.tags, "|"), ""), "|"),
        wf_tags = CONCAT("|", COALESCE(MV_CONCAT(kibana.alert.workflow_tags, "|"), ""), "|"),
-       identity_alias = user.name
+       identity_alias = TO_LOWER(user.name)
 | WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL

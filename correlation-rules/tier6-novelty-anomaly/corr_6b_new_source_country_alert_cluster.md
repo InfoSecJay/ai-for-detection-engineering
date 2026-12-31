@@ -38,7 +38,7 @@ FROM .alerts-security.alerts-*
 | LOOKUP JOIN lookup-egress-asn ON source.as.number
 | WHERE egress.kind IS NULL
 // Identity resolution replaces the old service-account name-prefix exclusions.
-| EVAL identity_alias = user.name
+| EVAL identity_alias = TO_LOWER(user.name)
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL
     identity_key = COALESCE(canonical_user_id, user.name),

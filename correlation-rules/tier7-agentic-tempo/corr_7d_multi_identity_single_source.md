@@ -98,7 +98,7 @@ FROM logs-*
     AND NOT CIDR_MATCH(source.ip, "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 | LOOKUP JOIN lookup-ip-exclusions ON source.ip
 | WHERE exclusion_reason IS NULL
-| EVAL identity_alias = COALESCE(user.email, user.name)
+| EVAL identity_alias = TO_LOWER(COALESCE(user.email, user.name))
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL identity_key = COALESCE(canonical_user_id, identity_alias),
        identity_class = COALESCE(identity_class, "unknown")

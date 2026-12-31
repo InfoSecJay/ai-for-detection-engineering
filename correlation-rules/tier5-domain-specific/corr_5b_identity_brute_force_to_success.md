@@ -35,7 +35,7 @@ FROM .alerts-security.alerts-*
 | WHERE NOT rule_tags LIKE "*|Rule Type: Correlation|*"
 | LOOKUP JOIN lookup-domain-map ON event.dataset
 // Identity resolution: alias index keyed on identity_alias -> canonical_user_id, identity_class (UC-33).
-| EVAL identity_alias = user.name
+| EVAL identity_alias = TO_LOWER(user.name)
 | LOOKUP JOIN lookup-identity-alias ON identity_alias
 | EVAL
     domain_category = COALESCE(domain_category, "unmapped"),
