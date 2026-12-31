@@ -60,7 +60,9 @@ PUT _transform/tf-16-rule-alert-daily
 
 The `close_s` field depends on a workflow-status update timestamp on alerts; if your version does not have one, drop it and take time-to-close from your case system instead (verify against release notes).
 
-**3. Add to the nightly job** (reset and start) so closures and close times are current.
+**3. Add to the nightly job** (reset and start) so closures, close times, and tags added after alert creation (`ai-triage`, `emulation-run`) are current.
+
+Every field read here is a mapped `kibana.alert.*` or ECS field ([alert field reference](integrations.md#9-alerts-which-fields-and-which-are-mapped)). `kibana.alert.rule.rule_id` is the key because it survives rule renames and reinstalls; `kibana.alert.rule.name` is carried for display only.
 
 ## What you get
 

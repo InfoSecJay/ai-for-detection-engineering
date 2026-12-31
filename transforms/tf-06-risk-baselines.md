@@ -28,9 +28,9 @@ PUT _transform/tf-06a-entity-risk-4h
       "must_not": [ { "term": { "kibana.alert.rule.tags": "Rule Type: Correlation" } } ] } },
     "runtime_mappings": {
       "entity_value": { "type": "keyword", "script": {
-        "source": "if (doc.containsKey('canonical_user_id') && doc['canonical_user_id'].size() > 0) { emit(doc['canonical_user_id'].value); } else if (doc['host.name'].size() > 0) { emit(doc['host.name'].value); }" } },
+        "source": "def c = params._source.canonical_user_id; if (c != null) { emit(c.toString()); } else if (doc['user.name'].size() > 0) { emit(doc['user.name'].value.toLowerCase()); } else if (doc['host.name'].size() > 0) { emit(doc['host.name'].value.toLowerCase()); }" } },
       "entity_type": { "type": "keyword", "script": {
-        "source": "if (doc.containsKey('canonical_user_id') && doc['canonical_user_id'].size() > 0) { emit('user'); } else if (doc['host.name'].size() > 0) { emit('host'); }" } },
+        "source": "if (params._source.canonical_user_id != null || doc['user.name'].size() > 0) { emit('user'); } else if (doc['host.name'].size() > 0) { emit('host'); }" } },
       "alert_risk": { "type": "double", "script": {
         "source": "String s = doc['kibana.alert.severity'].size() > 0 ? doc['kibana.alert.severity'].value : ''; double w = s == 'critical' ? 25 : s == 'high' ? 15 : s == 'medium' ? 8 : s == 'low' ? 3 : 1; if (doc['kibana.alert.rule.building_block_type'].size() > 0 && doc['kibana.alert.rule.building_block_type'].value == 'default') { w = w * 0.3; } if (doc['kibana.alert.workflow_status'].size() > 0 && doc['kibana.alert.workflow_status'].value == 'closed') { w = w * 0.5; } emit(w);" } }
     }
@@ -55,7 +55,7 @@ PUT _transform/tf-06a-entity-risk-4h
 }
 ```
 
-In query DSL a `term` on the multivalued `kibana.alert.rule.tags` matches if any tag equals the value, which is the behavior the catalog's ES|QL convention emulates.
+In query DSL a `term` on the multivalued `kibana.alert.rule.tags` matches if any tag equals the value, which is the behavior the catalog's ES|QL convention emulates. The entity key is the stamped `canonical_user_id` read from `_source` (custom fields are not mapped on the alerts index), else lowercase `user.name`, else lowercase `host.name`; CORR-3C builds the same user key (`canonical_user_id` from the alias lookup, else `TO_LOWER(user.name)`); for its host variant, use `TO_LOWER(host.name)` or lowercase `host.name` at ingest. Severity and status come from the mapped `kibana.alert.severity`, `kibana.alert.rule.building_block_type`, and `kibana.alert.workflow_status` ([alert field reference](integrations.md#9-alerts-which-fields-and-which-are-mapped)).
 
 **3. Create `lookup-risk-scores`** with `"index.mode": "lookup"` and the fields CORR-3C reads: `entity_value` (keyword), `baseline_avg_4h_risk`, `baseline_avg_4h_count`, `baseline_stddev_4h_count` (float), `baseline_first_seen` (date), `last_updated` (date).
 

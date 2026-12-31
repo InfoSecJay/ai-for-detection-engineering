@@ -4,14 +4,31 @@
 |---|---|
 | Builds | `vuln-findings-latest` (current state per host and vulnerability), `lookup-exposure` (lookup index, keyed `entity_name`) |
 | Kind | 14a latest transform with retention; 14b continuous pivot over 14a |
-| Source | Vulnerability scanner or exposure-management findings (example: `logs-vuln.findings-*` with `host.name`, `vulnerability.id`, `vulnerability.kev`) |
+| Source | Tenable Vulnerability Management integration (`logs-tenable_io.vulnerability-*`) or Qualys VMDR (`logs-qualys_vmdr.asset_host_detection-*`); the CISA Known Exploited Vulnerabilities integration (`logs-cisa_kevs.vulnerability-*`); `asset-inventory` from the ServiceNow CMDB ([TF-19](tf-19-asset-inventory.md)). See the [integration map](integrations.md#5-vulnerability-and-exposure) |
 | Feeds | [UC-37](../use-cases/rule-content-engineering/37-exposure-window-compensating-detection.md), [CORR-5O](../correlation-rules/tier5-domain-specific/corr_5o_web_server_attack_chain.md) (required), [CORR-2F](../correlation-rules/tier2-kill-chain-behavioral/corr_2f_initial_access_to_execution_pipeline.md) (optional), [Playbook 06](../playbooks/06-kev-drop-to-compensating-detection.md) |
 
 **Why it exists.** When a KEV-listed vulnerability is open on an internet-facing host, alerts on that host matter more and UC-37 compensating detections apply. Rules need "how many open KEV vulnerabilities does this host have right now" as a joinable number.
 
 ## What you do
 
-**1. Upstream, mark KEV at ingest.** Load the CISA KEV catalog daily into a managed index `kev-catalog` (one document per CVE). Create an enrich policy on it and an enrich processor in the findings ingest pipeline that sets `vulnerability.kev: true` when the CVE matches. Asset exposure (`internet_facing`) comes from the asset inventory export `asset-inventory` (managed index keyed `host.name`).
+**1. Upstream, mark KEV at ingest.** Install the CISA Known Exploited Vulnerabilities integration; it keeps the KEV list in `logs-cisa_kevs.vulnerability-*`. Create an enrich policy on it and call it from the scanner data stream's `@custom` pipeline, so each finding gets `vulnerability.kev: true` when its CVE is on the list:
+
+```json
+PUT _enrich/policy/kev-by-cve
+{ "match": { "indices": "logs-cisa_kevs.vulnerability-*", "match_field": "vulnerability.id",
+             "enrich_fields": ["vulnerability.id"] } }
+POST _enrich/policy/kev-by-cve/_execute
+
+PUT _ingest/pipeline/logs-tenable_io.vulnerability@custom
+{ "processors": [
+  { "enrich": { "policy_name": "kev-by-cve", "field": "vulnerability.id", "target_field": "_kev", "ignore_missing": true } },
+  { "set": { "field": "vulnerability.kev", "value": true, "if": "ctx._kev != null" } },
+  { "set": { "field": "vulnerability.kev", "value": false, "override": false } },
+  { "lowercase": { "field": "host.name", "ignore_missing": true } },
+  { "remove": { "field": "_kev", "ignore_missing": true } } ] }
+```
+
+Map `vulnerability.kev` as `boolean` in the data stream's `@custom` component template. Re-execute the enrich policy daily (the nightly job). Asset exposure (`internet_facing`) comes from `asset-inventory`, built from the ServiceNow CMDB by [TF-19](tf-19-asset-inventory.md).
 
 **2. Transform 14a: latest finding per host and vulnerability.** A finding that has not been reported for 7 days is treated as remediated and removed.
 
@@ -19,8 +36,10 @@
 PUT _transform/tf-14a-vuln-findings-latest
 {
   "description": "Current state of each host x vulnerability finding. Not seen for 7 days = gone.",
-  "source": { "index": ["logs-vuln.findings-*"],
-              "query": { "range": { "@timestamp": { "gte": "now-14d" } } } },
+  "source": { "index": ["logs-tenable_io.vulnerability-*"],
+              "query": { "bool": { "filter": [
+                { "range": { "@timestamp": { "gte": "now-14d" } } },
+                { "terms": { "tenable_io.vulnerability.state": ["open", "reopened", "OPEN", "REOPENED"] } } ] } } },
   "dest": { "index": "vuln-findings-latest" },
   "frequency": "30m",
   "sync": { "time": { "field": "event.ingested", "delay": "300s" } },
@@ -99,7 +118,8 @@ If your version does not accept a sub-aggregation under `filter` in a pivot, rep
 ## Gotchas
 
 - **Scan cadence sets the truth.** If a host is scanned monthly, a 7-day retention drops its findings between scans. Set the retention to your longest scan interval plus a margin.
-- **Host naming must match the SIEM.** Scanners often report FQDNs or IPs. Normalize to the same `host.name` your EDR uses, at ingest.
+- **Host naming must match the SIEM.** Scanners often report FQDNs or IPs. Normalize to the same `host.name` your EDR and the CMDB transform use (short, lowercase), in the `@custom` pipeline.
+- **A finding marked fixed** should leave the latest index. The state filter drops fixed findings from the source, and the 7-day retention then removes the stale open row. For Qualys, use its status field with the equivalent open values.
 
 ## Other SIEMs
 

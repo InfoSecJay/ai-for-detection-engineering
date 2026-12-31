@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `datasource-health-hourly` (rollup index) |
 | Kind | Continuous pivot |
-| Source | All event data streams the detections read (example: `logs-*`, excluding alerts and the indexes this folder writes) |
+| Source | Every integration data stream the detections read (`logs-*`: Okta, Azure, AWS, System, ServiceNow, the EDR, and the rest of the [integration map](integrations.md)), excluding alerts and the indexes this folder writes |
 | Grain | `event.dataset` x hour |
 | Feeds | [UC-27](../use-cases/rule-content-engineering/27-log-source-onboarding.md) field population, [UC-01](../use-cases/alert-analysis/01-detection-performance-analytics.md) silence diagnosis, [UC-26](../use-cases/rule-content-engineering/26-continuous-detection-validation.md) failure diagnosis, [UC-22](../use-cases/strategic/22-detection-program-health-reporting.md), `data_stale` flags for AI consumers |
 

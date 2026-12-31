@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `lookup-process-baselines` (lookup index, keyed `baseline_key`) |
 | Kind | Three continuous pivots into one index |
-| Source | Generic EDR process-start events (example data stream `logs-edr.process-*`; use your EDR integration's process data stream) |
+| Source | Process-start events from your EDR integration. The EDR is deliberately not named in this repository: `logs-edr.process-*` is a placeholder for your EDR integration's process data stream, and every field used is ECS ([integration map](integrations.md#7-endpoint-generic-edr)) |
 | Grain | `proc|<host>|<lowercase name>|<signer>`, `hash|<host>|<sha256>`, `host|<host>` |
 | Feeds | [CORR-6E](../correlation-rules/tier6-novelty-anomaly/corr_6e_new_process_host_combination.md) (required) |
 

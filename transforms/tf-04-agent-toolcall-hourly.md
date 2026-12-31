@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `agent-toolcall-hourly` (rollup index) |
 | Kind | Continuous pivot |
-| Source | Coding-agent hook logs and MCP gateway logs (examples: `logs-ai_hooks-*`, `logs-mcp_gateway-*`), schema per [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) |
+| Source | Coding-agent hook logs and MCP gateway logs (`logs-ai_hooks-*`, `logs-mcp_gateway-*`), shipped with the Custom Logs integration or an OpenTelemetry collector because no prebuilt integration exists yet ([integration map](integrations.md#8-ai-agents-and-mcp)); schema per [UC-25](../use-cases/rule-content-engineering/25-ai-agent-mcp-detection.md) |
 | Grain | `mcp.server.id` x `user.id` x hour |
 | Feeds | [CORR-8E](../correlation-rules/tier8-agent-plane/corr_8e_agent_tool_call_rate_deviation.md) Layer 1, agent entity profiles, UC-25 allowlist drafting |
 | Replaces | CORR-8E's 14-day scan of raw hook logs on every run |

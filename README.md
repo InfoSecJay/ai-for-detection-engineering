@@ -42,7 +42,8 @@ reversibility.*
 | Folder | What it gives you |
 |---|---|
 | [Playbooks](playbooks/README.md) | Step-by-step production workflows: who does what, on which day, with which query, and what you should see when it worked. Deploying the precompute layer, the daily check, the weekly tuning loop, new detections, operating the triage agent, the KEV lane, log source onboarding, promotions and demotions, monthly and quarterly reviews |
-| [Transforms](transforms/README.md) | The 18 Elastic transforms that build every baseline, history, and lookup the rules and the triage agent read (ES|QL cannot write an index), with run modes, health monitoring, and the nightly job |
+| [Transforms](transforms/README.md) | The 19 Elastic transforms that build every baseline, history, and lookup the rules and the triage agent read (ES|QL cannot write an index), with run modes, health monitoring, and the nightly job |
+| [Integration Map](transforms/integrations.md) | The Elastic integration, data stream, and fields behind every input: Okta and Entra ID sign-ins, Entity Analytics for Active Directory, Entra ID, and Okta, the ServiceNow CMDB, cloud audit, vulnerability scanners, and the `kibana.alert.*` fields used on alerts |
 
 ---
 

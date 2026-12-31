@@ -2,6 +2,8 @@
 
 Elastic is the reference SIEM for this repository. This folder holds the Elastic transforms that the use cases, correlation rules, and the entity behavior profile depend on. The logic is portable: every transform here is "group these events by this key over this time bucket and keep these numbers", which any SIEM with summary tables can do (see [Other SIEMs](#other-siems)).
 
+**Inputs are named Elastic integrations.** Sign-ins come from the Okta and Azure Logs (Entra ID) integrations, identity inventory from the Entity Analytics integrations (Active Directory, Entra ID, Okta), assets from the ServiceNow integration's CMDB tables, cloud activity from the AWS, Azure, and GCP integrations, and alerts from the Elastic Security alerts index using `kibana.alert.*` fields. The [integration map](integrations.md) lists every data stream and field, how custom fields are stamped with `@custom` pipelines, and which fields to confirm on your version. The EDR is the one input left generic.
+
 > **Status: unvalidated designs.** Every JSON body here has been written against the Elastic transform API documentation, not run on a cluster. Create each one in a test space first, run the check in its "What you get" section, and only then point a production rule at it.
 
 ---
@@ -44,20 +46,21 @@ ES|QL stays the language for detection and correlation logic. Transforms only bu
 | [TF-09](tf-09-process-baselines.md) | `lookup-process-baselines` | Three continuous pivots | CORR-6E |
 | [TF-10](tf-10-dormancy.md) | `lookup-dormant-accounts`, `lookup-dormant-credentials` | Two continuous pivots | CORR-6D |
 | [TF-11](tf-11-source-alert-hourly.md) | `source-alert-hourly` | Continuous pivot | CORR-7F (materialized variant) |
-| [TF-12](tf-12-identity-alias.md) | `lookup-identity-alias` | Continuous pivot with `top_metrics` | Every identity rule, UC-33 |
+| [TF-12](tf-12-identity-alias.md) | `lookup-identity-resolution`, `lookup-identity-alias` (from the Entity Analytics integrations) | Two continuous pivots with `top_metrics` | Every identity rule, the ingest stamp, UC-33 |
 | [TF-13](tf-13-ip-host.md) | `lookup-ip-host` | Continuous pivot with `top_metrics` | CORR-1B, CORR-5O |
 | [TF-14](tf-14-exposure.md) | `vuln-findings-latest`, `lookup-exposure` | Latest plus chained pivot | UC-37, CORR-2F, CORR-5O |
 | [TF-15](tf-15-correlation-cluster-daily.md) | `correlation-cluster-daily` | Continuous pivot | Cross-rule dedup, UC-12 |
 | [TF-16](tf-16-rule-alert-daily.md) | `rule-alert-daily` | Continuous pivot, nightly reset | UC-01, UC-03, UC-20, UC-22 |
 | [TF-17](tf-17-datasource-health-hourly.md) | `datasource-health-hourly` | Continuous pivot | UC-27, UC-01, UC-22, `data_stale` flags |
 | [TF-18](tf-18-rule-validation.md) | `lookup-rule-validation` | Continuous pivot | UC-26, UC-06, UC-22 |
+| [TF-19](tf-19-asset-inventory.md) | `asset-inventory`, `lookup-critical-assets` (from the ServiceNow CMDB) | Continuous pivot with `top_metrics`, plus chained pivot | CORR-3E and every rule that joins asset criticality, TF-13, TF-14, UC-38 |
 
 ## Build order
 
 Build in this order. Each step is useful on its own.
 
 1. **Health first:** [TF-17](tf-17-datasource-health-hourly.md) and the transform health rule (below). You need to know when a source or a transform stops.
-2. **Identity:** [TF-12](tf-12-identity-alias.md). Almost every rule joins it.
+2. **Identity and assets:** [TF-12](tf-12-identity-alias.md) from the Entity Analytics integrations, then the `@custom` ingest stamp; [TF-19](tf-19-asset-inventory.md) from the ServiceNow CMDB. Almost every rule joins one or both.
 3. **Rule and entity rollups:** [TF-16](tf-16-rule-alert-daily.md), [TF-01](tf-01-entity-alert-daily.md). These unlock UC-01, UC-03 and the triage profile.
 4. **Correlation lookups:** [TF-06](tf-06-risk-baselines.md), [TF-07](tf-07-entity-history.md), [TF-10](tf-10-dormancy.md), [TF-08](tf-08-geo-baselines.md), [TF-09](tf-09-process-baselines.md), [TF-13](tf-13-ip-host.md), [TF-14](tf-14-exposure.md).
 5. **Behavior and tempo:** [TF-02](tf-02-entity-user-behavior-daily.md), [TF-03](tf-03-entity-user-tempo.md), [TF-05](tf-05-peer-risk-baselines.md).
@@ -117,14 +120,15 @@ These lookups are maintained by people or by an inventory export, not computed f
 | Lookup | Source of truth | Change trigger |
 |---|---|---|
 | `lookup-domain-map` | File in Git | New integration onboarded ([UC-27](../use-cases/rule-content-engineering/27-log-source-onboarding.md)) |
-| `lookup-critical-assets` | Asset inventory export, or the SIEM's asset criticality feature | Weekly export; ad hoc for new crown jewels |
+| `identity-extra` | File in Git: cloud roles, Kubernetes service accounts, MCP clients, the SOC's own agents (principals no directory holds); read by [TF-12](tf-12-identity-alias.md) | New non-directory principal |
+| `credential-inventory` | Daily export: cloud IAM credential report, secrets vault, AI provider admin APIs; read by [TF-10](tf-10-dormancy.md) | Daily export |
 | `lookup-ip-exclusions`, `lookup-egress-asn` | File in Git, each row with owner and expiry | Network change; scanner added |
 | `lookup-ioc-context` | File in Git plus intel platform export | Intel review |
 | `lookup-agent-config-writers`, `lookup-marker-exceptions` | File in Git, owner and expiry | Sanctioned tool change |
 | `lookup-ai-credentials` | Secrets vault inventory export | Daily export |
 | `lookup-rule-inventory` | Rule repository CI (`rule_id`, `enabled`, `rule_class`, `severity_rank`, owner, technique IDs, provenance, `review_by`) | Every merge |
 
-A CI check should fail when any allowlist row is past its expiry.
+`lookup-critical-assets` is not on this list: it is computed from the ServiceNow CMDB by [TF-19](tf-19-asset-inventory.md). A CI check should fail when any allowlist row is past its expiry.
 
 ---
 

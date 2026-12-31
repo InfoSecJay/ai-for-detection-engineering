@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `entity-user-tempo-minute` (48-hour rollup), `entity-user-tempo-peaks-daily` (rollup) |
 | Kind | Two continuous pivots; the second reads the first |
-| Source | Cloud control-plane audit logs (example: `logs-aws.cloudtrail-*`) with `canonical_user_id` stamped at ingest |
+| Source | AWS integration CloudTrail logs (`logs-aws.cloudtrail-*`), where `event.action` is the API name; add `logs-azure.activitylogs-*` and `logs-gcp.audit-*` the same way. `canonical_user_id` is stamped by the `@custom` pipeline ([integration map](integrations.md#4-cloud-control-plane)) |
 | Grain | Principal x minute; then principal x day |
 | Feeds | [Entity behavior profile](../concepts/entity-behavior-profile.md) Layer 2b, threshold tuning for [CORR-7C](../correlation-rules/tier7-agentic-tempo/corr_7c_cloud_api_burst_by_principal.md) |
 

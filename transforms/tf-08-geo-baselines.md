@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `lookup-geo-baselines` (lookup index, keyed `geo_key` = `<identity>|<ISO country>`) |
 | Kind | Continuous pivot |
-| Source | Sign-in logs with `canonical_user_id` and `source.geo.country_iso_code` (examples: `logs-okta.system-*`, `logs-azure.signinlogs-*`) |
+| Source | Okta integration (`logs-okta.system-*`) and Entra ID sign-in logs (`logs-azure.signinlogs-*`). Both integrations populate `source.geo.country_iso_code` and `source.as.number`; `canonical_user_id` is stamped by the `@custom` pipeline ([integration map](integrations.md#1-identity-and-sign-in-activity)) |
 | Feeds | [CORR-6B](../correlation-rules/tier6-novelty-anomaly/corr_6b_new_source_country_alert_cluster.md) (required) |
 
 **Why it exists.** CORR-6B flags alerts for an identity from a country it has never signed in from. "Never" has to come from sign-in history, not from alerts: a baseline built from alerts only knows countries that already alerted.
@@ -34,7 +34,7 @@ PUT _transform/tf-08-geo-baselines
   "source": {
     "index": ["logs-okta.system-*", "logs-azure.signinlogs-*"],
     "query": { "bool": { "filter": [
-      { "term": { "event.category": "authentication" } },
+      { "terms": { "event.dataset": ["okta.system", "azure.signinlogs"] } },
       { "term": { "event.outcome": "success" } },
       { "exists": { "field": "canonical_user_id" } },
       { "exists": { "field": "source.geo.country_iso_code" } } ] } }

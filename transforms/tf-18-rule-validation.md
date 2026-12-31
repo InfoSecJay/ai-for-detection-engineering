@@ -12,22 +12,11 @@
 
 ## What you do
 
-**Prerequisite.** UC-26's runner tags every alert produced during a validation run with the workflow tag `emulation-run` and writes the run marker into `labels.validation_run_id` (see the [catalog conventions](../correlation-rules/correlation-rule-catalog.md#3-alerts-closed-by-a-triage-agent) for the tag mechanism). Without the tag, test alerts are indistinguishable from real ones.
+**Prerequisite.** UC-26's runner adds the workflow tag `emulation-run` to every alert produced during a validation run, through the alerts API, within a few minutes of the run (see the [catalog conventions](../correlation-rules/correlation-rule-catalog.md#3-alerts-closed-by-a-triage-agent) for the tag mechanism). Without the tag, test alerts are indistinguishable from real ones. The run marker itself stays in the runner's results; only mapped `kibana.alert.*` fields are used here.
 
-**1. Create the lookup index** (`"index.mode": "lookup"`; `rule_id` keyword; `last_validated`, `first_validated` date; `validation_runs_90d` long; `last_run_id` keyword; `last_updated` date).
+**1. Create the lookup index** (`"index.mode": "lookup"`; `rule_id` keyword; `last_validated`, `first_validated` date; `validation_alerts` long; `last_updated` date).
 
-**2. Destination pipeline:**
-
-```json
-PUT _ingest/pipeline/tf-18-validation
-{ "processors": [
-  { "dot_expander": { "field": "*", "path": "latest" } },
-  { "rename": { "field": "latest.labels.validation_run_id", "target_field": "last_run_id", "ignore_missing": true } },
-  { "remove": { "field": "latest", "ignore_missing": true } },
-  { "set": { "field": "last_updated", "value": "{{{_ingest.timestamp}}}" } } ] }
-```
-
-**3. Transform.**
+**2. Transform.** The 30-minute sync delay matters: tagging an alert does not change its `@timestamp`, so the transform must not read an alert before the runner has tagged it.
 
 ```json
 PUT _transform/tf-18-rule-validation
@@ -37,33 +26,31 @@ PUT _transform/tf-18-rule-validation
     "index": [".alerts-security.alerts-default"],
     "query": { "term": { "kibana.alert.workflow_tags": "emulation-run" } }
   },
-  "dest": { "index": "lookup-rule-validation", "pipeline": "tf-18-validation" },
+  "dest": { "index": "lookup-rule-validation", "pipeline": "tf-set-last-updated" },
   "frequency": "15m",
-  "sync": { "time": { "field": "@timestamp", "delay": "60s" } },
+  "sync": { "time": { "field": "@timestamp", "delay": "30m" } },
   "settings": { "unattended": true },
   "pivot": {
     "group_by": { "rule_id": { "terms": { "field": "kibana.alert.rule.rule_id" } } },
     "aggregations": {
-      "last_validated":  { "max": { "field": "@timestamp" } },
-      "first_validated": { "min": { "field": "@timestamp" } },
-      "validation_runs_90d": { "filter": { "range": { "@timestamp": { "gte": "now-90d" } } },
-                               "aggs": { "runs": { "cardinality": { "field": "labels.validation_run_id" } } } },
-      "latest": { "top_metrics": { "metrics": [ { "field": "labels.validation_run_id" } ], "sort": { "@timestamp": "desc" } } }
+      "last_validated":    { "max": { "field": "@timestamp" } },
+      "first_validated":   { "min": { "field": "@timestamp" } },
+      "validation_alerts": { "value_count": { "field": "kibana.alert.uuid" } }
     }
   }
 }
 ```
 
-The `validation_runs_90d` count is only refreshed when a rule gets a new validation alert. Treat it as "runs in the 90 days before the last validation", or drop it and count runs at query time from TF-16's `emulation_count`.
+Count validation runs per period at query time from [TF-16](tf-16-rule-alert-daily.md)'s `emulation_count`.
 
 ## What you get
 
 ```json
 { "rule_id": "a1b2c3d4-0001", "last_validated": "2027-01-12T03:14:00Z", "first_validated": "2026-06-01T02:00:00Z",
-  "last_run_id": "dv-2027-0112-0007" }
+  "validation_alerts": 31 }
 ```
 
-**Check it worked:** run one validation test for one rule; within 15 minutes its `last_validated` equals the run time.
+**Check it worked:** run one validation test for one rule; within an hour its `last_validated` equals the run time.
 
 ## How consumers read it
 

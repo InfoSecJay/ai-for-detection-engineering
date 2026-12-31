@@ -14,7 +14,7 @@
 
 ## What you do
 
-**1. Give TF-01 rows a peer group.** Create an enrich policy over the identity record index (`lookup-identity-resolution`, from [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)) matching on `canonical_user_id` and returning `peer_group` and `identity_class`. Execute it daily after the identity reconciliation job. Then add an enrich processor to a pipeline used by this transform's source copy:
+**1. Give TF-01 rows a peer group.** The peer group is the directory department: [TF-12](tf-12-identity-alias.md) reads it from Active Directory Entity Analytics (`activedirectory.user.department`), or the Entra ID and Okta equivalents, into `lookup-identity-resolution`. Create an enrich policy over that index matching on `canonical_user_id` and returning `peer_group` and `identity_class`. Execute it nightly. Then add an enrich processor to a pipeline used by this transform's source copy:
 
 ```json
 PUT _enrich/policy/identity-peer-group
@@ -103,7 +103,7 @@ This assumes `lookup-identity-alias` carries `peer_group` and has a row whose al
 
 | When | What | Who |
 |---|---|---|
-| Daily 01:30 | Identity reconciliation, then enrich policy execute | Identity job owner |
+| Daily 01:30 | Enrich policy `identity-peer-group` executed (after the Entity Analytics full sync) | CI schedule |
 | Daily 02:30 | Nightly job: stop, reset, start, delete stale | CI schedule |
 | Weekly | Groups under 10 members listed; merge them or mark `peer_insufficient` | DE |
 

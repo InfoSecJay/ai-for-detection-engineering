@@ -13,7 +13,7 @@
 
 ## What you do
 
-**Prerequisite.** Correlation rules emit `entity_type` and `entity_value` per the [output contract](../correlation-rules/correlation-rule-catalog.md#7-output-contract). Confirm those columns persist as mapped fields on the alert document in your version. If they do not, have each correlation rule copy them into a mapped field (for example `labels.entity_type`, `labels.entity_value`) and change the group-by below to match.
+**Prerequisite.** Correlation rules emit `entity_type` and `entity_value` per the [output contract](../correlation-rules/correlation-rule-catalog.md#7-output-contract). ES|QL rule output columns are stored in the alert's `_source` but are not mapped on the alerts index, so the transform reads them with runtime fields. Confirm on one correlation alert that `_source` contains both columns.
 
 **1. Create the destination index** (`keyword` entity fields; `date` day, first and last seen, last_updated; `long` counts; `flattened` rule_ids; `keyword` max_severity).
 
@@ -27,8 +27,11 @@ PUT _transform/tf-15-correlation-cluster-daily
     "index": [".alerts-security.alerts-default"],
     "query": { "bool": { "filter": [
       { "term": { "kibana.alert.rule.tags": "Rule Type: Correlation" } },
-      { "exists": { "field": "entity_value" } },
-      { "range": { "@timestamp": { "gte": "now-60d/d" } } } ] } }
+      { "range": { "@timestamp": { "gte": "now-60d/d" } } } ] } },
+    "runtime_mappings": {
+      "corr_entity_type":  { "type": "keyword", "script": { "source": "def v = params._source.entity_type; if (v != null) { emit(v.toString()); }" } },
+      "corr_entity_value": { "type": "keyword", "script": { "source": "def v = params._source.entity_value; if (v != null) { emit(v.toString()); }" } }
+    }
   },
   "dest": { "index": "correlation-cluster-daily", "pipeline": "tf-set-last-updated" },
   "frequency": "5m",
@@ -37,8 +40,8 @@ PUT _transform/tf-15-correlation-cluster-daily
   "retention_policy": { "time": { "field": "day", "max_age": "60d" } },
   "pivot": {
     "group_by": {
-      "entity_type":  { "terms": { "field": "entity_type" } },
-      "entity_value": { "terms": { "field": "entity_value" } },
+      "entity_type":  { "terms": { "field": "corr_entity_type" } },
+      "entity_value": { "terms": { "field": "corr_entity_value" } },
       "day": { "date_histogram": { "field": "@timestamp", "calendar_interval": "1d" } } },
     "aggregations": {
       "correlation_alerts": { "value_count": { "field": "kibana.alert.uuid" } },

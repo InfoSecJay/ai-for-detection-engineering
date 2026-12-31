@@ -4,7 +4,7 @@
 |---|---|
 | Builds | `entity-user-behavior-daily` (rollup index) |
 | Kind | Continuous pivot |
-| Source | Identity provider and sign-in logs (examples: `logs-okta.system-*`, `logs-azure.signinlogs-*`) with `canonical_user_id` stamped at ingest |
+| Source | Okta integration (`logs-okta.system-*`) and Entra ID sign-in logs from the Azure Logs integration (`logs-azure.signinlogs-*`), with `canonical_user_id` stamped by the `@custom` pipeline ([integration map](integrations.md#1-identity-and-sign-in-activity)) |
 | Grain | One row per `canonical_user_id` x day |
 | Feeds | [Entity behavior profile](../concepts/entity-behavior-profile.md) Layer 2, [UC-11](../use-cases/ai-assisted-triage/11-llm-triage-verdicts.md) |
 | Replaces | Ad hoc "is this normal for this user" queries over raw sign-in logs |
@@ -25,7 +25,11 @@ PUT _transform/tf-02-entity-user-behavior-daily
     "index": ["logs-okta.system-*", "logs-azure.signinlogs-*"],
     "query": { "bool": { "filter": [
       { "exists": { "field": "canonical_user_id" } },
-      { "term": { "event.category": "authentication" } },
+      { "bool": { "should": [
+          { "term": { "event.dataset": "azure.signinlogs" } },
+          { "bool": { "filter": [ { "term": { "event.dataset": "okta.system" } },
+              { "terms": { "event.action": ["user.session.start", "user.authentication.sso", "user.authentication.auth_via_mfa"] } } ] } }
+        ], "minimum_should_match": 1 } },
       { "range": { "@timestamp": { "gte": "now-60d/d" } } }
     ] } }
   },
@@ -45,7 +49,9 @@ PUT _transform/tf-02-entity-user-behavior-daily
       "source_ip_dc":       { "cardinality": { "field": "source.ip" } },
       "country_dc":         { "cardinality": { "field": "source.geo.country_iso_code" } },
       "asn_dc":             { "cardinality": { "field": "source.as.number" } },
-      "app_dc":             { "cardinality": { "field": "service.name" } },
+      "entra_app_dc":       { "cardinality": { "field": "azure.signinlogs.properties.app_display_name" } },
+      "okta_sso_count":     { "filter": { "term": { "event.action": "user.authentication.sso" } } },
+      "user_agent_dc":      { "cardinality": { "field": "user_agent.original" } },
       "off_hours_count":    { "filter": { "script": { "script": {
                               "source": "def h = doc['@timestamp'].value.getHour(); return h < 6 || h > 20;" } } } }
     }
@@ -55,14 +61,14 @@ PUT _transform/tf-02-entity-user-behavior-daily
 POST _transform/tf-02-entity-user-behavior-daily/_start
 ```
 
-Pick the application field your identity integrations actually populate for `app_dc` (`service.name` is a placeholder). Off-hours uses UTC; if your workforce is in one time zone, shift the hour in the script, and if it spans many, drop this metric rather than encode a wrong one.
+Application spread comes from `azure.signinlogs.properties.app_display_name` for Entra ID. Okta records the target application inside `okta.target`, a list of objects; count SSO events instead, or add a runtime field that extracts the application target if you need distinct Okta apps. Off-hours uses UTC; if your workforce is in one time zone, shift the hour in the script, and if it spans many, drop this metric rather than encode a wrong one.
 
 ## What you get
 
 ```json
 { "canonical_user_id": "u-10442", "day": "2027-01-14T00:00:00Z",
   "auth_success_count": 41, "auth_fail_count": 2, "source_ip_dc": 3, "country_dc": 1,
-  "asn_dc": 2, "app_dc": 9, "off_hours_count": 0, "last_updated": "2027-01-14T10:12:40Z" }
+  "asn_dc": 2, "entra_app_dc": 9, "okta_sso_count": 14, "user_agent_dc": 2, "off_hours_count": 0, "last_updated": "2027-01-14T10:12:40Z" }
 ```
 
 **Check it worked:** for one user and yesterday, count successful sign-ins in raw logs with ES|QL and compare with `auth_success_count`.

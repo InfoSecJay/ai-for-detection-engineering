@@ -58,9 +58,13 @@ PUT _transform/tf-01-entity-alert-daily
   "source": {
     "index": [".alerts-security.alerts-default"],
     "query": { "bool": { "filter": [
-      { "exists": { "field": "canonical_user_id" } },
+      { "exists": { "field": "user.name" } },
       { "range": { "@timestamp": { "gte": "now-100d/d" } } }
-    ] } }
+    ] } },
+    "runtime_mappings": {
+      "entity_user": { "type": "keyword", "script": {
+        "source": "def c = params._source.canonical_user_id; if (c != null) { emit(c.toString()); } else if (doc['user.name'].size() > 0) { emit(doc['user.name'].value.toLowerCase()); }" } }
+    }
   },
   "dest": { "index": "entity-alert-daily", "pipeline": "tf-set-last-updated" },
   "frequency": "5m",
@@ -69,7 +73,7 @@ PUT _transform/tf-01-entity-alert-daily
   "retention_policy": { "time": { "field": "day", "max_age": "100d" } },
   "pivot": {
     "group_by": {
-      "canonical_user_id": { "terms": { "field": "canonical_user_id" } },
+      "canonical_user_id": { "terms": { "field": "entity_user" } },
       "rule_id":           { "terms": { "field": "kibana.alert.rule.rule_id" } },
       "day":               { "date_histogram": { "field": "@timestamp", "calendar_interval": "1d" } }
     },
@@ -91,6 +95,8 @@ PUT _transform/tf-01-entity-alert-daily
 
 POST _transform/tf-01-entity-alert-daily/_start
 ```
+
+`canonical_user_id` is a custom field, so it is not mapped on the alerts index; the runtime field reads it from `_source` (it rides along from the source event when the [ingest stamp](integrations.md#10-stamping-canonical_user_id-at-ingest-the-custom-pipeline) is in place) and falls back to lowercase `user.name`. Every other field here is a mapped `kibana.alert.*` or ECS field ([alert field reference](integrations.md#9-alerts-which-fields-and-which-are-mapped)).
 
 Notes: the term query on `kibana.alert.workflow_tags` is safe in query DSL even though the field is multivalued (the multivalue trap is specific to ES|QL comparisons). Closing-reason values for `kibana.alert.workflow_reason` differ by version; check yours and adjust `false_positive` (verify against release notes).
 
@@ -157,7 +163,7 @@ FROM entity-alert-daily
 
 ## Gotchas
 
-- Users without `canonical_user_id` are not in this index. That is deliberate: grouping by raw `user.name` splits one person across aliases. Fix identity coverage ([TF-12](tf-12-identity-alias.md), [UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)) rather than falling back.
+- Alerts whose source event had no stamped `canonical_user_id` (ES|QL and threshold rule alerts, unresolved users) fall back to lowercase `user.name`, which is also an alias in [TF-12](tf-12-identity-alias.md). Consumers that need one row set per person resolve the key through `lookup-identity-alias` at read time. Raising stamp coverage ([UC-33](../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)) shrinks the fallback.
 - Agent closures are dispositions, not ground truth. Keep `ai_closed_count` separate from `closed_fp_count` so a poisoned feedback loop is visible.
 - Host-centric profiles need a second transform with `host.name` in place of `canonical_user_id`. Same body otherwise.
 
