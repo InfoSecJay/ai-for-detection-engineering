@@ -22,7 +22,7 @@ This repo's credibility depends on drawing a clear line between what is an AI pr
 
 ### Be Vendor-Agnostic
 
-Use cases, concepts, and frameworks should apply regardless of SIEM/SOAR platform. Elastic is the reference SIEM for concrete examples (ES|QL, EQL, Elastic Security features) and the EDR is always generic; Elastic is an illustration, not a requirement, so keep the logic portable.
+Built for Elastic, portable to any SIEM. Queries, transforms, and playbooks are written to deploy on Elastic Security (ES|QL, EQL, transforms, Kibana rules), and the EDR is always generic. State the logic in platform-neutral terms too (the key, the time bucket, the numbers kept), so a reader on another SIEM can rebuild it. New production workflows go in `playbooks/`; persisted baselines and lookups go in `transforms/`.
 
 ### Be Industry-Generic
 

@@ -20,11 +20,17 @@ wins on anything repo-specific.
 - ASCII only in new and edited text. No em dashes, smart quotes, ellipses,
   arrows, or emoji. Use `--` for a dash. Older files predate this rule; do
   not churn them for punctuation alone.
-- Elastic is the reference SIEM for examples (ES|QL, EQL, Kibana, Elastic
-  Security features); the EDR is always generic (no EDR product names in
-  examples). Logic must stay portable: Elastic is an illustration, never a
-  requirement. Write "for example, in Elastic ...". Mark ES|QL features newer
-  than 9.1 "verify against release notes".
+- Built for Elastic, portable to any SIEM. Queries, transforms, lookups, and
+  playbook steps are written to deploy on Elastic Security (ES|QL, EQL,
+  transforms, Kibana rules); the EDR is always generic (no EDR product names
+  in examples). Every artifact also states its logic in platform-neutral terms
+  (key, time bucket, numbers kept) so it ports. In use-case prose write "for
+  example, in Elastic ...". Mark ES|QL and transform features newer than 9.1
+  "verify against release notes".
+- Concrete over abstract. Operational content says who does what, when, with
+  which query, and what they should see. New workflows go in `playbooks/`
+  using its fixed shape; anything a rule or the triage agent reads that must
+  be persisted gets a transform in `transforms/` (ES|QL cannot write).
 - Honest boundary. Every use case carries "Prerequisites (What Your
   SIEM/SOAR Should Already Handle)" and "Where AI Adds Value". If the AI
   contribution cannot be separated from the deterministic foundation, it is
@@ -49,6 +55,11 @@ wins on anything repo-specific.
 - `concepts/` -- shared frameworks referenced by several use cases.
 - `correlation-rules/` -- ES|QL correlation catalog (Tier 1-8, including
   agentic tempo and agent plane) plus patterns.
+- `transforms/` -- Elastic transforms (TF-NN) that build every baseline,
+  history, and lookup the rules and profile read; README holds conventions,
+  the nightly job, and other-SIEM equivalents.
+- `playbooks/` -- production workflows (NN-slug.md): trigger, owner, outcome,
+  steps with "you should see", failure table, records.
 - `prerequisites/` -- six pillars of an AI-ready SOC.
 - `docs/` -- operations docs, research reviews, threat priorities.
 - `references/` -- reading list, vendor landscape, tools and projects.

@@ -10,9 +10,14 @@ detection engineering in the AI age -- built for 2027.
 Most "AI for SOC" content is product positioning. It rarely answers the practitioner's
 questions: *What does this do? What has to exist first? How do I know it works? Is AI even
 the right tool here?* This repository answers them with structured, evidence-labelled
-documentation and a hard line between deterministic engineering and genuine AI value. No
-vendor alignment. Elastic is used as the reference SIEM for examples and the EDR is generic,
-but the logic is meant to be portable.
+documentation and a hard line between deterministic engineering and genuine AI value.
+
+**Platform stance: built for Elastic, portable to any SIEM.** Every query, transform, lookup, and
+workflow here is written for Elastic Security (ES|QL rules, `LOOKUP JOIN`, transforms, the
+alerts index, Kibana rules) so it can be deployed as written. The EDR is always generic. Each
+artifact states its logic in platform-neutral terms (the key, the time bucket, the numbers kept)
+and the [transforms](transforms/README.md#other-siems) and playbooks map the Elastic features to
+their Splunk, Sentinel, and data-lake equivalents. No vendor alignment beyond that choice.
 
 ---
 
@@ -31,6 +36,13 @@ reversibility.*
 | [Reference Architecture](maturity-model/reference-architecture.md) | The planes and components (telemetry, content pipeline, correlation, context services, agent plane, validation, governance) with Elastic as the worked example |
 | [Roadmap](maturity-model/roadmap.md) | Build order by tier, promotion gates and demotion triggers per use case, 90-day to 12-month plan |
 | [Self-Assessment](maturity-model/self-assessment.md) | Score each DEBMM behavior and its current AI delegation level |
+
+### Run it in production
+
+| Folder | What it gives you |
+|---|---|
+| [Playbooks](playbooks/README.md) | Step-by-step production workflows: who does what, on which day, with which query, and what you should see when it worked. Deploying the precompute layer, the daily check, the weekly tuning loop, new detections, operating the triage agent, the KEV lane, log source onboarding, promotions and demotions, monthly and quarterly reviews |
+| [Transforms](transforms/README.md) | The 18 Elastic transforms that build every baseline, history, and lookup the rules and the triage agent read (ES|QL cannot write an index), with run modes, health monitoring, and the nightly job |
 
 ---
 
@@ -134,7 +146,8 @@ meta-correlation, domain-specific, novelty, and -- new for 2027 -- **agentic ope
 (Tier 7) and **agent plane** (Tier 8). Design principles live in
 [Alert Correlation Patterns](concepts/alert-correlation-patterns.md); supporting specs are
 [Cross-Rule Deduplication](correlation-rules/cross-rule-deduplication.md) and the
-[Identity Resolution Pattern](correlation-rules/identity-resolution-pattern.md).
+[Identity Resolution Pattern](correlation-rules/identity-resolution-pattern.md). Every lookup
+the rules join is built by a [transform](transforms/README.md) or loaded from a reviewed file.
 
 ---
 
