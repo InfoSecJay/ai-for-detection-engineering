@@ -18,7 +18,7 @@ Events from the source arrive with the ECS fields the detections need, populated
    **You should see:** a short table: field, needed by, required or optional.
 
 2. **Prebuilt or custom.**
-   **Do:** if the SIEM has a maintained integration, use it. Otherwise collect 100 to 1,000 representative sample events (sanitized) and ask the UC-27 assistant (A2) to draft the ingest pipeline and the field mapping to ECS, noting fields it cannot map.
+   **Do:** if the SIEM has a maintained integration, use it (check the integrations catalog first; the ones this repository already relies on are in the [integration map](../transforms/integrations.md)). Otherwise collect 100 to 1,000 representative sample events (sanitized) and ask the UC-27 assistant (A2) to draft the ingest pipeline and the field mapping to ECS, noting fields it cannot map.
    **You should see:** a mapping document (source field, ECS field, transform, owner) and a draft pipeline. Fields with no good ECS target are listed, not forced.
 
 3. **Mapping tests.**
@@ -26,7 +26,7 @@ Events from the source arrive with the ECS fields the detections need, populated
    **You should see:** CI green on the fixtures; one deliberately broken sample fails.
 
 4. **Identity and entities.**
-   **Do:** make sure user and host fields resolve: add the source's alias forms to the UC-33 reconciliation so `canonical_user_id` is stamped at ingest ([TF-12](../transforms/tf-12-identity-alias.md)).
+   **Do:** make sure user and host fields resolve. Create the data stream's `@custom` ingest pipeline with one line that calls `identity-stamp`, and add `canonical_user_id` to its `@custom` component template ([integration map, section 10](../transforms/integrations.md#10-stamping-canonical_user_id-at-ingest-the-custom-pipeline)). If the source logs users in a form no directory holds, add that alias form to the Entity Analytics `@custom` pipeline or to `identity-extra` ([TF-12](../transforms/tf-12-identity-alias.md)). Lowercase `host.name` to match the CMDB inventory ([TF-19](../transforms/tf-19-asset-inventory.md)).
    **You should see:** in a day of data, the share of events with `canonical_user_id` at or near the target for that source.
 
 5. **Domain and health.**
