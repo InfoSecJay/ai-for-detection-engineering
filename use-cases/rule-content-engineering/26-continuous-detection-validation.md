@@ -94,7 +94,7 @@ Synthetic false-positive events are the weakest evidence in this pipeline. A rul
 | Diagnosis | LLM | Structured, cited, read-only |
 | Reporting | Deterministic, LLM narrative | PR comment, weekly portfolio view |
 
-**Scheduled regression (Tier 3).** Per-PR testing only re-tests rules that changed. Parser upgrades, EDR updates, and exception growth break untouched rules, so run the full mapped catalog on a schedule, tiered by rule criticality (critical rules nightly, others weekly), because full runs queue at scale.
+**Scheduled regression (Tier 3).** Per-PR testing only re-tests rules that changed. Parser upgrades, EDR updates, and exception growth break untouched rules, so run the full mapped catalog on a schedule, tiered by rule criticality (critical rules nightly, others weekly), because full runs queue at scale. Pick the order from `lookup-rule-validation` (transform [TF-18](../../transforms/tf-18-rule-validation.md)): the rules with the oldest last validation go first.
 
 **Limits by rule type.** Query and EQL sequence rules suit per-PR emulation. Threshold, new-terms, ML anomaly, and correlation rules are hard to emulate: test them with synthetic sequences, replayed alert sequences, and the correlation golden set, and say so in the rule's test metadata.
 

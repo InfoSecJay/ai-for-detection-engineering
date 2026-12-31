@@ -151,9 +151,10 @@ quiet, and came back.
 
 A 30-day scan of the alerts index every hour is affordable in most estates because alerts are
 orders of magnitude fewer than events, and the CIDR and exclusion filters run before aggregation.
-If it is not affordable, materialize per-source history (first seen, last seen, active days, rule
-IDs) daily into `lookup-entity-history` and join the last hour's alerts to it; the logic is the
-same.
+If it is not affordable, read history from the hourly rollup built by transform
+[TF-11](../../transforms/tf-11-source-alert-hourly.md), which also extends history past 30 days.
+Do not use a last-seen lookup for this: the returning alerts update it before the rule runs and
+the gap reads as zero.
 
 ## Severity Logic
 
@@ -172,7 +173,7 @@ same.
   `kibana.alert.rule.tags`, `kibana.alert.severity`, `kibana.alert.uuid`,
   `kibana.alert.rule.threat.technique.id`, `user.name`, `host.name`, `cloud.account.id`
 - **Lookup:** `lookup-ip-exclusions` (scanners, CDNs, sanctioned egress, with owner and expiry).
-- **Optional:** `lookup-entity-history` for the materialized variant.
+- **Optional:** the `source-alert-hourly` rollup from transform [TF-11](../../transforms/tf-11-source-alert-hourly.md) for the materialized variant (hourly rows, not a last-seen lookup, so the return does not erase its own gap).
 
 ## Notes
 

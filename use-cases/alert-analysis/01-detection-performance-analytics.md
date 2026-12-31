@@ -42,7 +42,7 @@ Three 2026 developments make rule health a security problem, not only a hygiene 
 All metrics are deterministic. If the platform cannot compute these, fix that first.
 
 - **Rule inventory as a lookup.** One record per rule keyed by rule ID, with owner, severity, data source, rule class (detection, building block, correlation), content class (behavior, CVE-specific, framework fingerprint, IOC), ATT&CK technique IDs, `expires_on` or `review_by`, an expected-silence flag, and provenance (human, AI-assisted, AI-generated, per [UC-18](../rule-content-engineering/18-rule-quality-assessment.md)). Key on rule ID, never on rule name: names change, and `LIKE` matches on names over-match.
-- **Per-rule baselines.** A daily job writes rolling 30-day mean and standard deviation of daily alerts and daily distinct hosts/users, plus last fire date, to a lookup index. The baseline job must exclude the current analysis window.
+- **Per-rule daily rows.** Transform [TF-16](../../transforms/tf-16-rule-alert-daily.md) keeps one row per rule per day (alerts, distinct hosts and users, latency, dispositions). The 30-day mean, standard deviation, and last fire date are computed at query time from those rows, dividing by 30 so zero days count, and always excluding the day under analysis. No separate baseline job is needed.
 - **Alert counts that include auto-closed alerts.** Triage agents and auto-close workflows now close alerts in minutes. Health metrics must count every alert regardless of `kibana.alert.workflow_status`; filtering to open alerts hides exactly the volume this use case measures.
 - **Data-source health.** Event counts and last-event time per `event.dataset` (index level), and non-null rates for the fields each rule references (field level). Field-population monitoring is owned by [UC-27](../rule-content-engineering/27-log-source-onboarding.md); this use case consumes it.
 - **Rule execution health.** Execution status, failures, duration, and gaps per rule. For example, in Elastic, from the rule monitoring view or the rule management API (verify field names and gap-detection availability for your version against release notes).
@@ -194,7 +194,7 @@ AI does not compute metrics. It reads the metrics for many rules at once and pro
 
 **Pipeline**:
 
-1. Scheduled ES|QL jobs (H1-H7, field health from UC-27, execution health) write to a metrics index.
+1. Transforms keep the metrics: [TF-16](../../transforms/tf-16-rule-alert-daily.md) for rule volume, latency, and dispositions and [TF-17](../../transforms/tf-17-datasource-health-hourly.md) for source and field health. Scheduled ES|QL queries (H1-H7) read them; ES|QL itself cannot write a metrics index. Execution health comes from the rule monitoring API.
 2. A deterministic pre-ranker scores rules (silence on an active source with high-severity ATT&CK coverage first; then latency SLO breaches; then surges; then shelf life). Low-volume rules use absolute thresholds rather than percentages (a move from 2 to 5 alerts is not a 150% trend).
 3. The burst guard runs on every surge, shift, and reactivation candidate. Tripped candidates go to triage with the guard result attached and are removed from the diagnosis batch.
 4. Remaining candidates are batched by data source, with peer-rule status, data-source and field health, recent change records, and calendar tags.
@@ -238,8 +238,8 @@ The scenario above is illustrative (hypothetical); it is not a documented produc
 |---|---|---|
 | Alerts (all workflow states) | Elastic Security alerts index | `kibana.alert.rule.rule_id`, `@timestamp`, `kibana.alert.original_time`, `host.id`, `user.name`, `source.ip`, `kibana.alert.severity` |
 | Rule inventory | Lookup index | rule ID, owner, class, content class, technique IDs, `expires_on`, expected silence, provenance |
-| Rule baselines | Lookup index (daily job) | mean and std of daily alerts and hosts, last fire date |
-| Data-source and field health | Metrics index (from UC-27) | `event.dataset` volume and last event, per-field non-null rate |
+| Rule daily rows | `rule-alert-daily` ([TF-16](../../transforms/tf-16-rule-alert-daily.md)) | daily alerts, distinct hosts and users, latency, dispositions; baselines computed at query time |
+| Data-source and field health | `datasource-health-hourly` ([TF-17](../../transforms/tf-17-datasource-health-hourly.md)) | `event.dataset` volume and last event, per-field non-null rate |
 | Rule execution health | Rule monitoring data | status, failures, duration, gaps |
 | Correlation outputs | Alerts index | correlation alerts with contributing rule IDs; Tier 7/8 alerts for the burst guard |
 | Exposure | Lookup index (from vulnerability management) | CVE, open asset count, KEV flag |

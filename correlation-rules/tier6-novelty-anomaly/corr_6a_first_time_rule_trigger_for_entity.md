@@ -52,11 +52,15 @@ FROM .alerts-security.alerts-*
 | RENAME history.first_seen AS entity_first_seen
 // Hold back entities younger than 14 days: every rule is "new" for them.
 | WHERE entity_first_seen IS NOT NULL AND entity_first_seen < NOW() - 14 DAYS
+// "New" = no history row, or first seen inside this rule's 24-hour lookback. The history
+// transform (TF-07) catches up within minutes, so the alert being evaluated is usually already in it.
 | EVAL
-    is_novel_rule = CASE(rule_first_seen IS NULL, 1, 0),
-    is_novel_domain = CASE(domain_first_seen IS NULL AND domain_category != "unmapped", 1, 0),
-    novel_rule_id = CASE(rule_first_seen IS NULL, kibana.alert.rule.rule_id, NULL),
-    novel_domain = CASE(domain_first_seen IS NULL AND domain_category != "unmapped", domain_category, NULL),
+    rule_is_new = rule_first_seen IS NULL OR rule_first_seen >= NOW() - 24 HOURS,
+    domain_is_new = (domain_first_seen IS NULL OR domain_first_seen >= NOW() - 24 HOURS) AND domain_category != "unmapped",
+    is_novel_rule = CASE(rule_is_new, 1, 0),
+    is_novel_domain = CASE(domain_is_new, 1, 0),
+    novel_rule_id = CASE(rule_is_new, kibana.alert.rule.rule_id, NULL),
+    novel_domain = CASE(domain_is_new, domain_category, NULL),
     severity_weight = CASE(
         kibana.alert.severity == "critical", 25,
         kibana.alert.severity == "high", 15,
@@ -168,7 +172,7 @@ Novelty is a weak signal on its own and gets weaker against agentic operators, w
 ## Dependencies
 
 - **Required**: `lookup-domain-map`, `lookup-critical-assets` (schemas in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
-- **Required**: `lookup-entity-history` (index mode `lookup`) with `history_key` (keyword) and `history.first_seen` (date). Rows have three key shapes: `rule|<type>:<value>|<rule_id>`, `domain|<type>:<value>|<domain>`, `entity|<type>:<value>`. Populate daily with a plain pivot transform over 90 days of alerts (group by user, host, rule ID, domain; `min(@timestamp)`), with an ingest pipeline on the destination that builds `history_key`. No scripted metrics are needed. This replaces the old `entity_value`, `rule_name`, `known_domains` schema; the catalog lookup table must be updated to match.
+- **Required**: `lookup-entity-history` (index mode `lookup`) with `history_key` (keyword) and `history.first_seen` (date). Rows have three key shapes: `rule|<type>:<value>|<rule_id>`, `domain|<type>:<value>|<domain>`, `entity|<type>:<value>`. Built by transform [TF-07](../../transforms/tf-07-entity-history.md): continuous pivots over the alerts index (`min(@timestamp)` per key shape) with a destination ingest pipeline that builds `history_key`. No scripted metrics are needed. Alert retention must exceed the 90-day history this rule assumes.
 
 ## Validation
 

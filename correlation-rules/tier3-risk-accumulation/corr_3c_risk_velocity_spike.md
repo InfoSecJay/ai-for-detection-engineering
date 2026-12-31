@@ -68,10 +68,11 @@ FROM .alerts-security.alerts-*
   BY principal
 // --- Required: baseline lookup ---
 // lookup-risk-scores: entity_value (join key), baseline_avg_4h_risk, baseline_avg_4h_count,
-// baseline_stddev_4h_count, baseline_days. Maintained by a daily job (see Dependencies).
+// baseline_stddev_4h_count, baseline_first_seen. Built nightly by transform TF-06 (see Dependencies).
 | RENAME principal AS entity_value
 | LOOKUP JOIN lookup-risk-scores ON entity_value
 | RENAME entity_value AS principal
+| EVAL baseline_days = LEAST(DATE_DIFF("day", baseline_first_seen, NOW()), 28)
 // --- End baseline lookup ---
 | EVAL
     base_risk = COALESCE(baseline_avg_4h_risk, 0.0),
@@ -120,7 +121,7 @@ Same query with these changes: filter `host.name IS NOT NULL AND host.name != ""
 
 The volume path requires 7 days of baseline. New entities fall back to the velocity path, where the floor of 20 risk and the `has_baseline` gate on critical severity stop onboarding noise from paging as critical.
 
-**Baseline maintenance.** `lookup-risk-scores` is populated daily by a scheduled job over the last 28 days of alerts: per entity, the mean risk and mean count per 4-hour bucket and the standard deviation of the count. In Elastic this can be a transform or a scheduled ES|QL query writing to a lookup-mode index. `CHANGE_POINT` (technical preview since 9.1; verify against release notes, [Elastic](https://www.elastic.co/docs/reference/query-languages/esql/commands/change-point)) can find shifts in a single series but does not replace a per-entity baseline lookup in a scheduled rule.
+**Baseline maintenance.** `lookup-risk-scores` is rebuilt nightly by transform [TF-06](../../transforms/tf-06-risk-baselines.md) over the last 28 days of alerts: per entity, the mean risk and mean count per 4-hour bucket and the standard deviation of the count, with empty buckets counted as zero. ES|QL cannot write an index, so a scheduled query alone cannot maintain it. `CHANGE_POINT` (technical preview since 9.1; verify against release notes, [Elastic](https://www.elastic.co/docs/reference/query-languages/esql/commands/change-point)) can find shifts in a single series but does not replace a per-entity baseline lookup in a scheduled rule.
 
 ### 2027 conventions applied
 
@@ -154,7 +155,7 @@ Closed alerts at half weight and counted in volume (an agent auto-closing a burs
 
 - **Index**: `.alerts-security.alerts-*` (Elastic 9.x)
 - **Required fields**: `@timestamp`, `user.name` or `host.name`, `event.dataset`, `kibana.alert.severity`, `kibana.alert.workflow_status`, `kibana.alert.workflow_tags`, `kibana.alert.rule.tags`, `kibana.alert.rule.building_block_type`, `kibana.alert.rule.rule_id`, `kibana.alert.rule.threat.technique.id`, `kibana.alert.uuid`
-- **Lookup index**: `lookup-risk-scores` in lookup index mode, keyed `entity_value`, with `baseline_avg_4h_risk`, `baseline_avg_4h_count`, `baseline_stddev_4h_count`, `baseline_days`, `last_updated`. Users and hosts share the index; keys must not collide (prefix host keys if needed and mirror the prefix in Variant B).
+- **Lookup index**: `lookup-risk-scores` in lookup index mode, keyed `entity_value`, with `baseline_avg_4h_risk`, `baseline_avg_4h_count`, `baseline_stddev_4h_count`, `baseline_first_seen` (the rule derives `baseline_days` from it), `last_updated`, built by [TF-06](../../transforms/tf-06-risk-baselines.md). Users and hosts share the index; keys must not collide (prefix host keys if needed and mirror the prefix in Variant B).
 
 ## Dependencies
 

@@ -46,8 +46,10 @@ FROM .alerts-security.alerts-*
     geo_key = CONCAT(identity_key, "|", source.geo.country_iso_code)
 | LOOKUP JOIN lookup-geo-baselines ON geo_key
 | EVAL
-    is_new_country = CASE(geo.first_seen IS NULL, 1, 0),
-    new_country = CASE(geo.first_seen IS NULL, source.geo.country_iso_code, NULL),
+    // New = no history row, or first seen inside the 24-hour lookback (TF-08 catches up within minutes).
+    country_is_new = geo.first_seen IS NULL OR geo.first_seen >= NOW() - 24 HOURS,
+    is_new_country = CASE(country_is_new, 1, 0),
+    new_country = CASE(country_is_new, source.geo.country_iso_code, NULL),
     severity_weight = CASE(
         kibana.alert.severity == "critical", 25,
         kibana.alert.severity == "high", 15,
@@ -157,7 +159,7 @@ The rule is held at P3 deliberately. Geography does not help against an operator
 
 - **Required**: no catalog lookup beyond those below. Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag ([catalog](../correlation-rule-catalog.md) Conventions).
 - **Required**: `lookup-egress-asn` keyed on `source.as.number`, with `egress.kind` (`vpn`, `gateway`, `cloud`, `vdi`).
-- **Required**: `lookup-geo-baselines` restructured to one row per identity-country pair: `geo_key` (`<canonical_user_id>|<ISO country>`) and `geo.first_seen`. This replaces the old `user.name` plus `expected_countries` array schema; the catalog lookup table must be updated.
+- **Required**: `lookup-geo-baselines` restructured to one row per identity-country pair: `geo_key` (`<canonical_user_id>|<ISO country>`) and `geo.first_seen`. Built by transform [TF-08](../../transforms/tf-08-geo-baselines.md) from successful sign-ins.
 - **Required**: `lookup-identity-alias` keyed on `identity_alias` (see [identity-resolution-pattern.md](../identity-resolution-pattern.md), [UC-33](../../use-cases/ai-assisted-triage/33-identity-nhi-resolution.md)).
 
 ## Validation

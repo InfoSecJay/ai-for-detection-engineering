@@ -77,7 +77,7 @@ Two limits. Sub-second bursts are a job for correlation rules over raw events (t
 
 A user's own history misses role-relative risk: a risk score of 60 can be ordinary for an IT administrator and alarming for someone in a role that rarely triggers anything. This layer absorbs the peer-group deviation logic formerly in correlation rule CORR-3D (retired 2026-12-30).
 
-- **Lookup:** `lookup-peer-baselines` (`index.mode: lookup`), one row per `canonical_user_id`: `peer_group` (department, role, or team from HR or the directory), `peer_group_size`, and that group's mean and standard deviation of daily risk over the prior 30 days. Refreshed weekly by a scheduled job.
+- **Lookup:** `lookup-peer-baselines` (`index.mode: lookup`), one row per `peer_group` (department, role, or team from HR or the directory): `peer_group_size` and that group's mean and standard deviation of daily risk over the prior 30 days. The user's `peer_group` comes from `lookup-identity-alias`. Rebuilt nightly by transform [TF-05](../transforms/tf-05-peer-risk-baselines.md).
 - **Computation:** at query time, `risk_z = (entity_risk_24h - peer_mean) / GREATEST(peer_stddev, 1)`.
 - **Guards carried over from CORR-3D:** exclude groups smaller than 10 (one outlier skews a group of three); require a minimum absolute risk (CORR-3D used 30) so near-zero groups do not produce large z-scores from trivial risk; mark unique roles (`peer_group_size < 10`) as `peer_insufficient` rather than comparing against zero; class service, shared, and agent principals out of human peer groups.
 - **Known false positives:** team leads and managers with broader access than their group; security staff during authorized testing; seasonal work (quarter-end, audits). Separate peer groups for leads and a testing-window exclusion handle most of them.
@@ -222,11 +222,12 @@ The alert-history half has the same shape against `entity-alert-daily`, with a s
 // Counts all alerts regardless of workflow status, so agent closures do not hide risk.
 FROM .alerts-security.alerts-default
 | WHERE @timestamp > NOW() - 24 hours AND canonical_user_id == ?user
-| EVAL alert_risk = kibana.alert.risk_score
-       * CASE(kibana.alert.rule.building_block_type == "default", 0.3, 1.0)
-| STATS Esql.entity_risk_sum = SUM(alert_risk), Esql.alert_count = COUNT(*)
+// Same risk definition as the baseline (TF-05 sums kibana.alert.risk_score per user per day).
+| STATS Esql.entity_risk_sum = SUM(kibana.alert.risk_score), Esql.alert_count = COUNT(*)
   BY canonical_user_id
-| LOOKUP JOIN lookup-peer-baselines ON canonical_user_id
+| EVAL identity_alias = canonical_user_id
+| LOOKUP JOIN lookup-identity-alias ON identity_alias
+| LOOKUP JOIN lookup-peer-baselines ON peer_group
 | EVAL Esql.risk_z = CASE(
     peer_group_size >= 10 AND Esql.entity_risk_sum >= 30,
     ROUND((Esql.entity_risk_sum - peer_risk_mean) / GREATEST(peer_risk_stddev, 1.0), 1),
@@ -234,11 +235,11 @@ FROM .alerts-security.alerts-default
 | KEEP canonical_user_id, peer_group, peer_group_size, Esql.entity_risk_sum, Esql.risk_z
 ```
 
-A null `Esql.risk_z` sets `flags.peer_insufficient` (small group) or means risk is below the floor. The weights (0.3 for building blocks, floor of 30) are inherited from the retired rule and are hypotheses.
+A null `Esql.risk_z` sets `flags.peer_insufficient` (small group) or means risk is below the floor. The floor of 30 is inherited from the retired rule and is a hypothesis. The observed value and the baseline must use the same risk definition; if you weight building blocks down here, weight them in TF-05 too.
 
 ### Layer 2 transform (continuous pivot)
 
-Untested; shows the shape, not a deployable artifact. Source indices are examples of identity integrations.
+Untested; shows the shape. The deployable versions of every transform in this profile, with destination mappings, run modes, and production runbooks, are in [transforms/](../transforms/README.md): [TF-01](../transforms/tf-01-entity-alert-daily.md) (Layer 3), [TF-02](../transforms/tf-02-entity-user-behavior-daily.md) (Layer 2), [TF-03](../transforms/tf-03-entity-user-tempo.md) (Layer 2b), [TF-04](../transforms/tf-04-agent-toolcall-hourly.md) (agent entities), [TF-05](../transforms/tf-05-peer-risk-baselines.md) (Layer 4). Source indices are examples of identity integrations.
 
 ```json
 {

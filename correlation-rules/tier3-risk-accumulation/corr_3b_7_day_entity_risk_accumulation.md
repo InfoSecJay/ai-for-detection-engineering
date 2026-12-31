@@ -171,7 +171,7 @@ Closed alerts at half weight with `Esql.ai_closed_count`; correlation output exc
 - **Tuning:**
   1. Path thresholds: 150 / 300 / (30, 15, 7 days). Re-baseline after enabling closed-alert reads.
   2. Recent definition: today and yesterday. Shorten to "last 24 hours" if the schedule tightens.
-  3. Cost: the 30-day scan is the most expensive query in Tier 3. If it exceeds the rule timeout, materialize stage 1 into a daily rollup index with a transform and point stage 2 at it.
+  3. Cost: the 30-day scan is the most expensive query in Tier 3. If it exceeds the rule timeout, read stage 1 from the `entity-risk-4h` rollup built by transform [TF-06](../../transforms/tf-06-risk-baselines.md) and keep stage 2 unchanged.
 
 ## Data Requirements
 

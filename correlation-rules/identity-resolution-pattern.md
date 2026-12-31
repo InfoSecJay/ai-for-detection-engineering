@@ -35,7 +35,7 @@ This is a data-engineering problem first. The fix is a deterministic lookup that
 Two indexes, both in lookup index mode (for example, in Elastic, `index.mode: lookup`, which `LOOKUP JOIN` requires; GA in 8.19 and 9.1):
 
 1. **`lookup-identity-resolution`** -- one row per principal. The record of truth, schema owned by UC-33. Used by ingest enrichment and by investigation tools.
-2. **`lookup-identity-alias`** -- one row per observed alias, keyed `identity_alias`, carrying the canonical ID and the fields rules need. Derived from the record index by the same reconciliation job. This is what catalog rules join at query time:
+2. **`lookup-identity-alias`** -- one row per observed alias, keyed `identity_alias`, carrying the canonical ID and the fields rules need. Derived from the record index by transform [TF-12](../transforms/tf-12-identity-alias.md). This is what catalog rules join at query time:
 
 ```esql
 | EVAL identity_alias = user.name
@@ -96,7 +96,7 @@ This is an ETL responsibility. Sources:
 3. **Cloud IAM**: users, roles, instance and workload roles, role-session naming conventions, cross-account trust.
 4. **Kubernetes and workload identity**: service accounts per namespace, workload identity bindings to cloud roles.
 5. **Agent registries and AI platforms**: MCP server inventory and OAuth client IDs, AI-gateway virtual keys, LLM provider organization keys, the SOC's own agents ([prerequisites/06-agent-infrastructure.md](../prerequisites/06-agent-infrastructure.md)).
-6. **Reconciliation job**: deterministic joins (email to UPN to sAMAccountName; role to owner), then writes both indexes. Ambiguous links go to the UC-33 adjudication queue; they are not guessed into the alias index.
+6. **Reconciliation job**: deterministic joins (email to UPN to sAMAccountName; role to owner), then writes the record index with every alias in a multivalued `aliases` field. Transform [TF-12](../transforms/tf-12-identity-alias.md) derives the alias index from it, so the two cannot drift. Ambiguous links go to the UC-33 adjudication queue; they are not guessed into the alias index.
 
 Cadence: hourly for status, class, privilege, and group changes; daily for descriptive fields; event-driven where an identity event stream exists. Short-lived identities (minutes) will not be in an hourly table; CORR-7E handles churn of short-lived service accounts from raw events, see the [catalog](correlation-rule-catalog.md).
 

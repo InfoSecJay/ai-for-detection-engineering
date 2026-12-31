@@ -159,8 +159,8 @@ The service-account exclusion pattern from the old catalog is not used. Dormant 
 ## Dependencies
 
 - **Required**: `lookup-domain-map` (schema in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
-- **Required**: `lookup-dormant-accounts` keyed on `account_key` (canonical identity), with `last_activity_date` and `account_status`. The join key changes from `user.name` to canonical identity; update the catalog schema.
-- **New**: `lookup-dormant-credentials` keyed on `credential_id`, with `credential.last_used` (date), `credential.identity_class`, `credential.owner`. Populated daily from cloud provider key metadata, the secrets vault, and AI provider admin APIs.
+- **Required**: `lookup-dormant-accounts` keyed on `account_key` (canonical identity), with `last_activity_date` and `account_status`. Built by transform [TF-10](../../transforms/tf-10-dormancy.md) with a 24-hour sync delay, so the login that revives an account does not erase its own dormancy gap.
+- **New**: `lookup-dormant-credentials` keyed on `credential_id`, with `credential.last_used` (date), `credential.identity_class`, `credential.owner`. Built by [TF-10](../../transforms/tf-10-dormancy.md) from cloud audit activity, with owner and class enriched from the credential inventory export (cloud key metadata, the secrets vault, AI provider admin APIs).
 - **Required**: `lookup-identity-alias` keyed on `identity_alias`, returning `canonical_user_id` and `identity_class` ([identity-resolution-pattern.md](../identity-resolution-pattern.md)).
 
 ## Validation

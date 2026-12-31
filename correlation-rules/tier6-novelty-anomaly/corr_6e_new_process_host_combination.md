@@ -52,10 +52,12 @@ FROM .alerts-security.alerts-*
 // Hosts with less than 30 days of baseline are skipped: everything is new on them.
 | WHERE host_first_seen IS NOT NULL AND host_first_seen < NOW() - 30 DAYS
 | EVAL
-    is_new_identity = CASE(proc_first_seen IS NULL, 1, 0),
-    is_new_hash_only = CASE(proc_first_seen IS NOT NULL AND hash_first_seen IS NULL
-        AND process.hash.sha256 IS NOT NULL, 1, 0),
-    new_identity = CASE(proc_first_seen IS NULL, CONCAT(TO_LOWER(process.name), " [", signer, "]"), NULL),
+    // New = no baseline row, or first seen inside the 24-hour lookback (TF-09 catches up within minutes).
+    proc_is_new = proc_first_seen IS NULL OR proc_first_seen >= NOW() - 24 HOURS,
+    hash_is_new = hash_first_seen IS NULL OR hash_first_seen >= NOW() - 24 HOURS,
+    is_new_identity = CASE(proc_is_new, 1, 0),
+    is_new_hash_only = CASE(NOT proc_is_new AND hash_is_new AND process.hash.sha256 IS NOT NULL, 1, 0),
+    new_identity = CASE(proc_is_new, CONCAT(TO_LOWER(process.name), " [", signer, "]"), NULL),
     severity_weight = CASE(
         kibana.alert.severity == "critical", 25,
         kibana.alert.severity == "high", 15,
@@ -170,7 +172,7 @@ LOLBins remain invisible here by design: `certutil.exe` signed by the OS vendor 
 ## Dependencies
 
 - **Required**: `lookup-domain-map`, `lookup-critical-assets` (schemas in the [catalog](../correlation-rule-catalog.md)). Correlation output is excluded by the `Rule Type: Correlation` tag; triage-agent closures are identified by the `ai-triage` workflow tag (catalog Conventions).
-- **Required**: `lookup-process-baselines` (index mode `lookup`) with `baseline_key` (keyword) and `baseline.first_seen` (date), three key shapes: `proc|<host>|<lowercase name>|<signer or unsigned>`, `hash|<host>|<sha256>`, `host|<host>`. Populated daily by plain pivot transforms over raw process events, with an ingest pipeline on the destination that lowercases the name and builds `baseline_key`. This replaces the old two-field (`host.name`, `process.hash.sha256`) schema; update the catalog.
+- **Required**: `lookup-process-baselines` (index mode `lookup`) with `baseline_key` (keyword) and `baseline.first_seen` (date), three key shapes: `proc|<host>|<lowercase name>|<signer or unsigned>`, `hash|<host>|<sha256>`, `host|<host>`. Built by transform [TF-09](../../transforms/tf-09-process-baselines.md): continuous pivots over raw process events, with a destination ingest pipeline that lowercases the name and builds `baseline_key`. Raw process retention must exceed the 30-day threshold.
 
 ## Validation
 

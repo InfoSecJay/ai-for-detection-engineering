@@ -134,7 +134,7 @@ The cluster's headline tier, severity, latency class, and entity list are the in
 Elastic is the reference SIEM in this repo; the pattern ports to any platform that can query its own alerts.
 
 1. **Correlation rules emit the output contract.** Every catalog rule tags itself `Rule Type: Correlation` and emits `entity_type`, `entity_value`, `Esql.alert_ids`, and the other contract fields, so dedup can run as queries over `.alerts-security.alerts-*` filtered to correlation alerts. The tag test is multivalue-safe (`MV_CONCAT` into a pipe-wrapped string, then `LIKE`), as defined in the [catalog conventions](correlation-rule-catalog.md#conventions). Tier 7 and Tier 8 base detections that read raw events (CORR-7C, 7D, 7E, 8B Variant A, 8C, and the Layer 1 rules of 8D and 8E) are deliberately not tagged; they are inputs to correlation, not fires to deduplicate.
-2. **Layer 1 as ES|QL.** A scheduled query groups correlation alerts by `entity_type, entity_value` over 24 hours and writes cluster records. Unvalidated design -- test before production:
+2. **Layer 1 as ES|QL.** A scheduled query groups correlation alerts by `entity_type, entity_value` over 24 hours. ES|QL cannot write the cluster records itself; persist them with transform [TF-15](../transforms/tf-15-correlation-cluster-daily.md), which keeps one row per entity per day, and use the query below for the live view. Unvalidated design -- test before production:
 
 ```esql
 FROM .alerts-security.alerts-*

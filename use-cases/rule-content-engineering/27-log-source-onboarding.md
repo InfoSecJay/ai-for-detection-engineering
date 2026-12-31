@@ -103,7 +103,7 @@ What is not AI work here: running parsers, schema validation, population countin
 | Target schema | ECS reference (and OCSF or OTel source definitions when mapping from them) | Field names, types, allowed values |
 | Existing pipelines | Elastic ingest pipeline JSON | Conventions to follow |
 | Rule-to-field dependency map | Generated from the detection repo | `rule_id`, data stream, fields referenced |
-| Field-population series | Data quality monitors | Per data stream, per field, daily non-null rate |
+| Field-population series | `datasource-health-hourly` ([TF-17](../../transforms/tf-17-datasource-health-hourly.md)) | Per data stream, per field, hourly non-null count and event count |
 | Integration and pipeline change log | Git and Fleet history | Version, date, diff |
 
 ### Outputs

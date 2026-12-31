@@ -191,6 +191,9 @@ when the process tree shows the agent; the two views reinforce each other in UC-
   `kibana.alert.severity`, `kibana.alert.uuid`.
 - **Baseline volume:** at least 24 hourly buckets per server and user before the rate branches
   arm; the rule ignores pairs without that history except for the new-server flag.
+- **Precompute (recommended at scale):** the `agent-toolcall-hourly` rollup from transform
+  [TF-04](../../transforms/tf-04-agent-toolcall-hourly.md) replaces Layer 1's 14-day raw scan;
+  the rewritten Layer 1 query is in that file.
 - **Sensor health:** hooks fail open and can be disabled. Monitor per-host hook event volume and
   alert when a host that reported events goes silent (owned by UC-25); without that, an attacker
   disables the sensor and this rule sees nothing.
